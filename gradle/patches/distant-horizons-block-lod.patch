@@ -1,0 +1,1430 @@
+diff --git a/dh/common/src/main/java/com/seibel/distanthorizons/common/render/openGl/glObject/buffer/GLBuffer.java b/dh/common/src/main/java/com/seibel/distanthorizons/common/render/openGl/glObject/buffer/GLBuffer.java
+index ee8a77902..0af521e0e 100644
+--- a/dh/common/src/main/java/com/seibel/distanthorizons/common/render/openGl/glObject/buffer/GLBuffer.java
++++ b/dh/common/src/main/java/com/seibel/distanthorizons/common/render/openGl/glObject/buffer/GLBuffer.java
+@@ -19,6 +19,7 @@
+ 
+ package com.seibel.distanthorizons.common.render.openGl.glObject.buffer;
+ 
++import com.seibel.distanthorizons.core.util.LodProfile;
+ import com.seibel.distanthorizons.api.enums.config.EDhApiGpuUploadMethod;
+ import com.seibel.distanthorizons.common.render.openGl.glObject.GLProxy;
+ import com.seibel.distanthorizons.common.wrappers.minecraft.MinecraftGLWrapper;
+@@ -237,6 +238,7 @@ public class GLBuffer implements AutoCloseable
+ 		
+ 		bufferCount.decrementAndGet();
+ 		GLMC.glDeleteBuffers(id);
++		if (LodProfile.ENABLED) LodProfile.bufferSize(id, 0);
+ 		
+ 		if (Config.Client.Advanced.Debugging.logBufferGarbageCollection.get())
+ 		{
+@@ -346,6 +348,7 @@ public class GLBuffer implements AutoCloseable
+ 		this.bind();
+ 		LWJGL.glBufferStorage(this.getBufferBindingTarget(), bb, 0);
+ 		this.size = bbSize;
++		if (LodProfile.ENABLED) LodProfile.bufferSize(this.id, this.size);
+ 	}
+ 	/** Requires the buffer to be bound */
+ 	protected void uploadBufferData(ByteBuffer bb, int bufferDataHint)
+@@ -370,6 +373,7 @@ public class GLBuffer implements AutoCloseable
+ 			LWJGL.glBufferData(target, bb, bufferDataHint);
+ 		}
+ 		this.size = bbSize;
++		if (LodProfile.ENABLED) LodProfile.bufferSize(this.id, this.size);
+ 		
+ 		this.updateAllocationStackTrace();
+ 	}
+@@ -391,6 +395,7 @@ public class GLBuffer implements AutoCloseable
+ 			// allocate-only — no memcpy, safe on macOS regardless of size
+ 			LWJGL.glBufferData(target, (long) newSize, bufferDataHint);
+ 			this.size = newSize;
++			if (LodProfile.ENABLED) LodProfile.bufferSize(this.id, this.size);
+ 		}
+ 		
+ 		if (shouldUploadToGpuInChunks(bbSize))
+diff --git a/dh/common/src/main/java/com/seibel/distanthorizons/common/render/openGl/terrain/GlDhTerrainShaderProgram.java b/dh/common/src/main/java/com/seibel/distanthorizons/common/render/openGl/terrain/GlDhTerrainShaderProgram.java
+index 471f31c49..31add5d82 100644
+--- a/dh/common/src/main/java/com/seibel/distanthorizons/common/render/openGl/terrain/GlDhTerrainShaderProgram.java
++++ b/dh/common/src/main/java/com/seibel/distanthorizons/common/render/openGl/terrain/GlDhTerrainShaderProgram.java
+@@ -1,5 +1,6 @@
+ package com.seibel.distanthorizons.common.render.openGl.terrain;
+ 
++import com.seibel.distanthorizons.core.util.LodProfile;
+ import com.seibel.distanthorizons.api.interfaces.override.rendering.IDhApiShaderProgram;
+ import com.seibel.distanthorizons.api.interfaces.render.renderDef.IDhApiTerrainRenderer;
+ import com.seibel.distanthorizons.api.interfaces.render.renderDef.objects.IDhApiTerrainBufferContainer;
+@@ -441,6 +442,11 @@ public class GlDhTerrainShaderProgram extends GlShaderProgram implements IDhApiS
+ 							GL11.GL_TRIANGLES,
+ 							indexCount,
+ 							vbo.getQuadIBO().getGlType(), 0);
++						if (LodProfile.ENABLED && !bufferContainer.profileDrawRecorded)
++						{
++							bufferContainer.profileDrawRecorded = true;
++							LodProfile.section("first-draw", bufferContainer.pos);
++						}
+ 						
+ 						vbo.unbind();
+ 						vbo.getQuadIBO().unbind();
+diff --git a/dh/common/src/main/java/com/seibel/distanthorizons/common/wrappers/chunk/ChunkWrapper.java b/dh/common/src/main/java/com/seibel/distanthorizons/common/wrappers/chunk/ChunkWrapper.java
+index 672dd1d11..576a49d69 100644
+--- a/dh/common/src/main/java/com/seibel/distanthorizons/common/wrappers/chunk/ChunkWrapper.java
++++ b/dh/common/src/main/java/com/seibel/distanthorizons/common/wrappers/chunk/ChunkWrapper.java
+@@ -38,6 +38,7 @@ import net.minecraft.world.biome.BiomeGenBase;
+ import net.minecraft.world.chunk.Chunk;
+ import com.seibel.distanthorizons.common.backports.FakeBlockState;
+ import com.cardinalstar.cubicchunks.api.CCAPI;
++import com.cardinalstar.cubicchunks.api.world.LodSource;
+ import com.cardinalstar.cubicchunks.api.world.StableColumnSnapshot;
+ import com.cardinalstar.cubicchunks.api.worldgen.DecorationDetail;
+ import com.cardinalstar.cubicchunks.api.IColumn;
+@@ -222,7 +223,8 @@ public class ChunkWrapper implements IChunkWrapper
+ 		if (!(chunk instanceof IColumn) || chunk.worldObj == null || chunk.worldObj.isRemote) return null;
+ 		try
+ 		{
+-			return CCAPI.snapshotStableColumn(chunk.worldObj, chunk.xPosition, chunk.zPosition, -64, 127);
++			LodSource source = CCAPI.getLodSource(chunk.worldObj);
++			return source == null ? null : source.captureLoadedColumn(chunk.xPosition, chunk.zPosition, -64, 127);
+ 		}
+ 		catch (RuntimeException ignored)
+ 		{
+@@ -247,7 +249,8 @@ public class ChunkWrapper implements IChunkWrapper
+ 		if (!(chunk instanceof IColumn) || chunk.worldObj == null || chunk.worldObj.isRemote) return null;
+ 		try
+ 		{
+-			return CCAPI.describeColumnIntervals(chunk.worldObj, chunk.xPosition, chunk.zPosition, -64, 127);
++			LodSource source = CCAPI.getLodSource(chunk.worldObj);
++			return source == null ? null : source.describeColumnIntervals(chunk.xPosition, chunk.zPosition, -64, 127);
+ 		}
+ 		catch (RuntimeException ignored)
+ 		{
+@@ -260,7 +263,8 @@ public class ChunkWrapper implements IChunkWrapper
+ 		if (!(chunk instanceof IColumn) || chunk.worldObj == null || chunk.worldObj.isRemote) return null;
+ 		try
+ 		{
+-			return CCAPI.generateSpeculativeColumn(chunk.worldObj, chunk.xPosition, chunk.zPosition,
++			LodSource source = CCAPI.getLodSource(chunk.worldObj);
++			return source == null ? null : source.previewChunkColumns(chunk.xPosition, chunk.zPosition,
+ 					wrappedLevel.getMinHeight(), 2047, DecorationDetail.STRUCTURAL);
+ 		}
+ 		catch (RuntimeException ignored)
+diff --git a/dh/common/src/main/java/com/seibel/distanthorizons/common/wrappers/world/ClientLevelWrapper.java b/dh/common/src/main/java/com/seibel/distanthorizons/common/wrappers/world/ClientLevelWrapper.java
+index 415a88ee0..b1cb0c4fb 100644
+--- a/dh/common/src/main/java/com/seibel/distanthorizons/common/wrappers/world/ClientLevelWrapper.java
++++ b/dh/common/src/main/java/com/seibel/distanthorizons/common/wrappers/world/ClientLevelWrapper.java
+@@ -34,13 +34,7 @@ import com.seibel.distanthorizons.coreapi.util.ColorUtil;
+ import net.minecraft.client.Minecraft;
+ #if MC_VER <= MC_1_7_10
+ import com.cardinalstar.cubicchunks.api.CCAPI;
+-import com.cardinalstar.cubicchunks.api.worldgen.ISpeculativeSurfaceGenerator;
+-import com.cardinalstar.cubicchunks.api.worldgen.ISpeculativeSurfaceGenerator.Surface;
+-import com.seibel.distanthorizons.api.enums.rendering.EDhApiBlockMaterial;
+-import com.seibel.distanthorizons.api.enums.worldGeneration.EDhApiDistantGeneratorMode;
+-import com.seibel.distanthorizons.common.wrappers.worldGeneration.DhRoughSurfaceGenerator;
+-import com.seibel.distanthorizons.core.dataObjects.render.bufferBuilding.LodQuadBuilder;
+-import com.seibel.distanthorizons.core.pos.DhSectionPos;
++import com.cardinalstar.cubicchunks.api.world.LodSource;
+ import com.seibel.distanthorizons.common.backports.IBlockState;
+ import com.cardinalstar.cubicchunks.world.api.IMinMaxHeight;
+ import net.minecraft.client.multiplayer.WorldClient;
+@@ -341,7 +335,7 @@ public class ClientLevelWrapper implements IClientLevelWrapper
+ 	
+ #if MC_VER <= MC_1_7_10
+ 	@Nullable
+-	private ISpeculativeSurfaceGenerator speculativeSurface()
++	private LodSource speculativeColumns()
+ 	{
+ 		IServerLevelWrapper wrapper = this.tryGetServerSideWrapper();
+ 		if (!(wrapper instanceof ServerLevelWrapper)) return null;
+@@ -350,7 +344,8 @@ public class ClientLevelWrapper implements IClientLevelWrapper
+ 			return null;
+ 		try
+ 		{
+-			return CCAPI.getSpeculativeSurfaceGenerator(server.getLevel());
++			LodSource source = CCAPI.getLodSource(server.getLevel());
++			return source != null && source.supportsPreview() ? source : null;
+ 		}
+ 		catch (LinkageError optionalApiMissing)
+ 		{
+@@ -359,94 +354,12 @@ public class ClientLevelWrapper implements IClientLevelWrapper
+ 	}
+ 
+ 	@Override
+-	public boolean hasTransientTerrain()
++	public boolean hasBlockPreviews()
+ 	{
+-		return this.speculativeSurface() != null;
++		return this.speculativeColumns() != null;
+ 	}
+ 
+-	@Override
+-	public void fillTransientTerrain(FullDataSourceV2 source)
+-	{
+-		if (source.getDataDetailLevel() != 0 || !this.hasTransientTerrain()) return;
+-		ServerLevelWrapper server = (ServerLevelWrapper) this.tryGetServerSideWrapper();
+-		if (server == null) return;
+-		long pos = source.getPos();
+-		new DhRoughSurfaceGenerator(server).generateSurface(
+-			Math.floorDiv(DhSectionPos.getMinCornerBlockX(pos), 16),
+-			Math.floorDiv(DhSectionPos.getMinCornerBlockZ(pos), 16), 0, 0, (byte) 0, source,
+-			EDhApiDistantGeneratorMode.SURFACE, ignored -> {});
+-	}
+-
+-	@Override
+-	public void appendTransientTerrain(long pos, boolean[] captured, LodQuadBuilder builder)
+-	{
+-		int detail = DhSectionPos.getDetailLevel(pos) - DhSectionPos.SECTION_MINIMUM_DETAIL_LEVEL;
+-		if (detail <= 0) return;
+-		int step = 1 << detail;
+-		int width = FullDataSourceV2.WIDTH;
+-		if ((long) step * width > Short.MAX_VALUE) return;
+-
+-		ISpeculativeSurfaceGenerator sampler = this.speculativeSurface();
+-		if (sampler == null) return;
+-		int originX = DhSectionPos.getMinCornerBlockX(pos);
+-		int originZ = DhSectionPos.getMinCornerBlockZ(pos);
+-		int minY = this.getMinHeight();
+-		Surface[][] grid = new Surface[width + 1][width + 1];
+-		for (int x = 0; x < width; x++) for (int z = 0; z < width; z++)
+-		{
+-			if (Thread.currentThread().isInterrupted()) return;
+-			if (captured[x * width + z]) continue;
+-			Surface east = terrainSample(grid, sampler, x + 1, z, originX, originZ, step);
+-			Surface southeast = terrainSample(grid, sampler, x + 1, z + 1, originX, originZ, step);
+-			Surface south = terrainSample(grid, sampler, x, z + 1, originX, originZ, step);
+-			Surface sample = terrainSample(grid, sampler, x, z, originX, originZ, step);
+-			short[] heights = { height(east, minY), height(southeast, minY), height(south, minY), height(sample, minY) };
+-			BiomeWrapper biome = BiomeWrapper.getBiomeWrapper(sample.biome(), this);
+-			int worldX = originX + x * step;
+-			int worldZ = originZ + z * step;
+-			BlockStateWrapper block = BlockStateWrapper.fromBlockState(sample.block(), sample.metadata(), this);
+-			int color = this.getBlockColor(new DhBlockPos(worldX, heights[3] + minY, worldZ), biome, null, block, false);
+-			short localX = (short) (x * step);
+-			short localZ = (short) (z * step);
+-			builder.addSurface(localX, localZ, (short) step, heights, color, EDhApiBlockMaterial.UNKNOWN.index);
+-
+-			short sea = (short) (sample.seaLevel() - minY);
+-			if (heights[0] < sea || heights[1] < sea || heights[2] < sea || heights[3] < sea)
+-			{
+-				BlockStateWrapper water = BlockStateWrapper.fromBlockState(net.minecraft.init.Blocks.water, 0, this);
+-				int waterColor = this.getBlockColor(new DhBlockPos(worldX, sample.seaLevel(), worldZ), biome, null, water, false);
+-				builder.addSurface(localX, localZ, (short) step, new short[] { sea, sea, sea, sea },
+-					waterColor, EDhApiBlockMaterial.WATER.index);
+-			}
+ 
+-			if (x == 0 || captured[(x - 1) * width + z])
+-				builder.addSurfaceSkirt(EDhDirection.WEST, localX, localZ, (short) step, heights[3], heights[2], color);
+-			if (x == width - 1 || captured[(x + 1) * width + z])
+-				builder.addSurfaceSkirt(EDhDirection.EAST, (short) (localX + step), localZ, (short) step, heights[0], heights[1], color);
+-			if (z == 0 || captured[x * width + z - 1])
+-				builder.addSurfaceSkirt(EDhDirection.NORTH, localX, localZ, (short) step, heights[3], heights[0], color);
+-			if (z == width - 1 || captured[x * width + z + 1])
+-				builder.addSurfaceSkirt(EDhDirection.SOUTH, localX, (short) (localZ + step), (short) step,
+-					heights[2], heights[1], color);
+-		}
+-	}
+-
+-	private static short height(Surface surface, int minY)
+-	{
+-		return (short) Math.max(0, Math.min(Short.MAX_VALUE, Math.round(surface.height()) - minY));
+-	}
+-
+-	private static Surface terrainSample(Surface[][] grid, ISpeculativeSurfaceGenerator sampler,
+-		int x, int z, int originX, int originZ, int step)
+-	{
+-		Surface sample = grid[x][z];
+-		if (sample == null)
+-		{
+-			sample = sampler.sampleSpeculativeSurface(originX + x * step, originZ + z * step);
+-			grid[x][z] = sample;
+-		}
+-		return sample;
+-	}
+ #endif
+ 
+ 	@Nullable
+diff --git a/dh/common/src/main/java/com/seibel/distanthorizons/common/wrappers/worldGeneration/DhInternalServerGenerator.java b/dh/common/src/main/java/com/seibel/distanthorizons/common/wrappers/worldGeneration/DhInternalServerGenerator.java
+index e6296e6e0..7ce0ef9ce 100644
+--- a/dh/common/src/main/java/com/seibel/distanthorizons/common/wrappers/worldGeneration/DhInternalServerGenerator.java
++++ b/dh/common/src/main/java/com/seibel/distanthorizons/common/wrappers/worldGeneration/DhInternalServerGenerator.java
+@@ -31,6 +31,7 @@ import org.jetbrains.annotations.Nullable;
+ #if MC_VER <= MC_1_7_10
+ import com.seibel.distanthorizons.common.backports.ChunkPos;
+ import com.cardinalstar.cubicchunks.api.CCAPI;
++import com.cardinalstar.cubicchunks.api.world.LodSource;
+ import com.cardinalstar.cubicchunks.api.worldgen.DecorationDetail;
+ import com.cardinalstar.cubicchunks.api.world.LodColumnSnapshot;
+ import com.cardinalstar.cubicchunks.server.CubeProviderServer;
+@@ -473,12 +474,13 @@ public class DhInternalServerGenerator
+ 			WorldServer level = this.params.mcServerLevel;
+ 
+ 			#if MC_VER <= MC_1_7_10
+-			if (CCAPI.hasSpeculativeColumnGenerator(level))
++			LodSource lod = CCAPI.getLodSource(level);
++			if (lod != null && lod.supportsPreview())
+ 			{
+ 				// Pure RWG path: no Minecraft Chunk, server task, Forge ticket, or CC cube can
+ 				// be retained or generated. The calling DH worker provides natural backpressure.
+-				LodColumnSnapshot snapshot = CCAPI.generateSpeculativeColumn(
+-						level, chunkPos.x, chunkPos.z, this.dhServerLevel.getLevelWrapper().getMinHeight(), 2047,
++				LodColumnSnapshot snapshot = lod.previewChunkColumns(
++						chunkPos.x, chunkPos.z, this.dhServerLevel.getLevelWrapper().getMinHeight(), 2047,
+ 						DecorationDetail.STRUCTURAL);
+ 				DhChunkPos directPos = new DhChunkPos(chunkPos.x, chunkPos.z);
+ 				this.retainDirectLodRequest(directPos);
+@@ -498,7 +500,7 @@ public class DhInternalServerGenerator
+ 			// Generate on DH's calling worker and block before producing more snapshots when
+ 			// Minecraft's tick-budgeted queue is behind. The previous common-pool producer was
+ 			// unbounded and could retain an entire render-distance worth of completed snapshots.
+-			final boolean directLodRequest = CCAPI.hasSpeculativeColumnGenerator(level);
++			final boolean directLodRequest = lod != null && lod.supportsPreview();
+ 			final LodColumnSnapshot directLod;
+ 			if (directLodRequest)
+ 			{
+@@ -507,8 +509,8 @@ public class DhInternalServerGenerator
+ 				updatePeak(DIRECT_LOD_PEAK, inFlight);
+ 				try
+ 				{
+-					directLod = CCAPI.generateSpeculativeColumn(
+-							level, chunkPos.x, chunkPos.z, this.dhServerLevel.getLevelWrapper().getMinHeight(), 2047,
++					directLod = lod.previewChunkColumns(
++							chunkPos.x, chunkPos.z, this.dhServerLevel.getLevelWrapper().getMinHeight(), 2047,
+ 							DecorationDetail.STRUCTURAL);
+ 				}
+ 				catch (RuntimeException error)
+diff --git a/dh/common/src/main/java/com/seibel/distanthorizons/common/wrappers/worldGeneration/DhRoughSurfaceGenerator.java b/dh/common/src/main/java/com/seibel/distanthorizons/common/wrappers/worldGeneration/DhRoughSurfaceGenerator.java
+index 0681c5842..31129c47f 100644
+--- a/dh/common/src/main/java/com/seibel/distanthorizons/common/wrappers/worldGeneration/DhRoughSurfaceGenerator.java
++++ b/dh/common/src/main/java/com/seibel/distanthorizons/common/wrappers/worldGeneration/DhRoughSurfaceGenerator.java
+@@ -9,13 +9,17 @@ package com.seibel.distanthorizons.common.wrappers.worldGeneration;
+  */
+ #if MC_VER <= MC_1_7_10
+ import java.util.ArrayList;
+-import java.util.HashMap;
+-import java.util.Map;
+ import java.util.function.Consumer;
+ 
+ import net.minecraft.world.WorldServer;
+ 
++import com.seibel.distanthorizons.core.dataObjects.fullData.sources.FullDataSourceV2;
++import it.unimi.dsi.fastutil.longs.LongArrayList;
+ import com.cardinalstar.cubicchunks.api.CCAPI;
++import com.seibel.distanthorizons.core.util.LodProfile;
++import com.cardinalstar.cubicchunks.api.world.LodSource;
++import com.cardinalstar.cubicchunks.api.world.ChunkPreview;
++import com.cardinalstar.cubicchunks.api.worldgen.ChunkPreviewRequest;
+ import com.cardinalstar.cubicchunks.api.IntRange;
+ import com.cardinalstar.cubicchunks.api.world.LodColumnSnapshot;
+ import com.cardinalstar.cubicchunks.api.world.ICubicWorldType;
+@@ -28,6 +32,10 @@ import com.seibel.distanthorizons.common.wrappers.block.BiomeWrapper;
+ import com.seibel.distanthorizons.common.wrappers.block.BlockStateWrapper;
+ import com.seibel.distanthorizons.common.wrappers.world.ServerLevelWrapper;
+ import com.seibel.distanthorizons.core.util.LodUtil;
++import com.seibel.distanthorizons.core.enums.EDhDirection;
++import com.seibel.distanthorizons.core.sql.dto.util.FullDataMinMaxPosUtil;
++import com.seibel.distanthorizons.core.util.FullDataPointUtil;
++import net.minecraft.world.biome.BiomeGenBase;
+ import com.seibel.distanthorizons.core.wrapperInterfaces.world.IBiomeWrapper;
+ import com.seibel.distanthorizons.core.wrapperInterfaces.worldGeneration.IRoughGenerator;
+ 
+@@ -43,15 +51,42 @@ public class DhRoughSurfaceGenerator implements IRoughGenerator
+ 		this.level = levelWrapper.getLevel();
+ 	}
+ 
++	@Override
++	public boolean supportsPersistedBlockPreviews()
++	{
++		if (this.level.provider.dimensionId != 0) return false;
++		try
++		{
++			LodSource source = CCAPI.getLodSource(this.level);
++			return source != null && source.supportsPreview();
++		}
++		catch (LinkageError optionalApiMissing)
++		{
++			return false;
++		}
++	}
++
+ 	@Override
+ 	public void generateSurface(int chunkPosMinX, int chunkPosMinZ, int posX, int posZ, byte detailLevel,
+ 		IDhApiFullDataSource output, EDhApiDistantGeneratorMode generatorMode,
+ 		Consumer<IDhApiFullDataSource> resultConsumer)
++	{
++		if (LodProfile.ENABLED && output instanceof FullDataSourceV2)
++			LodProfile.section("preview-start", ((FullDataSourceV2) output).getPos());
++		this.fillTerrain(chunkPosMinX, chunkPosMinZ, detailLevel, output, null);
++		if (LodProfile.ENABLED && output instanceof FullDataSourceV2)
++			LodProfile.section("preview-end", ((FullDataSourceV2) output).getPos());
++		resultConsumer.accept(output);
++	}
++
++	public void fillTerrain(int chunkPosMinX, int chunkPosMinZ, byte detailLevel,
++		IDhApiFullDataSource output, EDhDirection edge)
+ 	{
+ 		long auditStartedNanos = System.nanoTime();
+ 		if (System.getProperty("rwg.profileRenderMode") != null)
+ 			System.out.println("[RWG-AUDIT] rough-bridge-start chunk=[" + chunkPosMinX + "," + chunkPosMinZ + "]");
+-		if (!CCAPI.hasSpeculativeColumnGenerator(this.level))
++		LodSource lod = CCAPI.getLodSource(this.level);
++		if (lod == null || !lod.supportsPreview())
+ 			throw new IllegalStateException("The active CubicChunks generator has no rough-column capability");
+ 		int width = output.getWidthInDataColumns();
+ 		int stride = 1 << detailLevel;
+@@ -66,49 +101,75 @@ public class DhRoughSurfaceGenerator implements IRoughGenerator
+ 				.getGenerationRange(this.level);
+ 			maximumY = generationRange.getMax();
+ 		}
+-		Map<Long, LodColumnSnapshot> snapshots = new HashMap<>();
+ 		ArrayList<DhApiTerrainDataPoint> points = new ArrayList<>(5);
+-		for (int x = 0; x < width; x++) for (int z = 0; z < width; z++)
++		long bounds = edge == null
++			? FullDataMinMaxPosUtil.encodeAdjMinMaxPos((short) 0, (short) width, (short) 0, (short) width)
++			: FullDataMinMaxPosUtil.getEncodedMinMaxPos(edge);
++		int minX = FullDataMinMaxPosUtil.getAdjMinX(bounds);
++		int maxX = FullDataMinMaxPosUtil.getAdjMaxX(bounds);
++		int minZ = FullDataMinMaxPosUtil.getAdjMinZ(bounds);
++		int maxZ = FullDataMinMaxPosUtil.getAdjMaxZ(bounds);
++		int originX = chunkPosMinX * LodUtil.CHUNK_WIDTH;
++		int originZ = chunkPosMinZ * LodUtil.CHUNK_WIDTH;
++		// Each group spans only the sample positions inside one source chunk.
++		int samplesPerChunk = Math.max(1, LodUtil.CHUNK_WIDTH / stride);
++		int previewCount = 0;
++		for (int firstX = minX; firstX < maxX; )
+ 		{
+-			if (output instanceof com.seibel.distanthorizons.core.dataObjects.fullData.sources.FullDataSourceV2)
++			int endX = Math.min(maxX, firstX + samplesPerChunk - firstX % samplesPerChunk);
++			for (int firstZ = minZ; firstZ < maxZ; )
+ 			{
+-				com.seibel.distanthorizons.core.dataObjects.fullData.sources.FullDataSourceV2 source =
+-					(com.seibel.distanthorizons.core.dataObjects.fullData.sources.FullDataSourceV2) output;
+-				it.unimi.dsi.fastutil.longs.LongArrayList current = source.getColumnAtRelPos(x, z);
+-				if (current != null && !current.isEmpty()) continue;
+-				source.isEmpty = false;
+-			}
+-			int blockX = chunkPosMinX * LodUtil.CHUNK_WIDTH + x * stride;
+-			int blockZ = chunkPosMinZ * LodUtil.CHUNK_WIDTH + z * stride;
+-			int chunkX = Math.floorDiv(blockX, LodUtil.CHUNK_WIDTH);
+-			int chunkZ = Math.floorDiv(blockZ, LodUtil.CHUNK_WIDTH);
+-			long key = (long) chunkX << 32 | chunkZ & 0xffffffffL;
+-			LodColumnSnapshot snapshot = snapshots.get(key);
+-			if (snapshot == null)
+-			{
+-				snapshot = CCAPI.generateSpeculativeColumn(this.level, chunkX, chunkZ, minimumY, maximumY,
+-					DecorationDetail.TERRAIN);
+-				snapshots.put(key, snapshot);
+-			}
+-			int localX = Math.floorMod(blockX, LodUtil.CHUNK_WIDTH);
+-			int localZ = Math.floorMod(blockZ, LodUtil.CHUNK_WIDTH);
+-			IBiomeWrapper biome = BiomeWrapper.getBiomeWrapper(snapshot.getBiome(localX, localZ), this.levelWrapper);
+-			points.clear();
+-			for (LodColumnSnapshot.Run run : snapshot.getColumn(localX, localZ).getRuns())
+-			{
+-				points.add(DhApiTerrainDataPoint.create((byte) 0, 0, LodUtil.MAX_MC_LIGHT,
+-					run.getMinimumY() - minimumY, run.getMaximumY() + 1 - minimumY,
+-					BlockStateWrapper.fromBlockState(run.getBlock(), run.getMetadata(), this.levelWrapper), biome));
++				int endZ = Math.min(maxZ, firstZ + samplesPerChunk - firstZ % samplesPerChunk);
++				int firstBlockX = originX + firstX * stride;
++				int firstBlockZ = originZ + firstZ * stride;
++				int chunkX = Math.floorDiv(firstBlockX, LodUtil.CHUNK_WIDTH);
++				int chunkZ = Math.floorDiv(firstBlockZ, LodUtil.CHUNK_WIDTH);
++				int localStartX = Math.floorMod(firstBlockX, LodUtil.CHUNK_WIDTH);
++				int localStartZ = Math.floorMod(firstBlockZ, LodUtil.CHUNK_WIDTH);
++				ChunkPreview<?, ?> preview = null;
++				for (int x = firstX; x < endX; x++) for (int z = firstZ; z < endZ; z++)
++				{
++					if (Thread.currentThread().isInterrupted()) throw new java.util.concurrent.CancellationException();
++					if (output instanceof FullDataSourceV2)
++					{
++						LongArrayList current = ((FullDataSourceV2) output).getColumnAtRelPos(x, z);
++						if (current != null && !current.isEmpty()
++							&& (current.size() != 1 || current.getLong(0) != FullDataPointUtil.EMPTY_DATA_POINT)) continue;
++					}
++					if (preview == null)
++					{
++						preview = lod.previewChunk(new ChunkPreviewRequest(chunkX, chunkZ, minimumY, maximumY,
++							localStartX, localStartX + (endX - firstX - 1) * stride + 1,
++							localStartZ, localStartZ + (endZ - firstZ - 1) * stride + 1,
++							stride, DecorationDetail.STRUCTURAL));
++						previewCount++;
++					}
++					int localX = localStartX + (x - firstX) * stride;
++					int localZ = localStartZ + (z - firstZ) * stride;
++					LodColumnSnapshot.Run[] runs = preview.combinedRunsAt(localX, localZ);
++					BiomeGenBase biomeId = preview.terrain().biomeAt(localX, localZ);
++					IBiomeWrapper biome = BiomeWrapper.getBiomeWrapper(biomeId, this.levelWrapper);
++					points.clear();
++					for (LodColumnSnapshot.Run run : runs)
++					{
++						points.add(DhApiTerrainDataPoint.create((byte) 0, 0, LodUtil.MAX_MC_LIGHT,
++							run.getMinimumY() - minimumY, run.getMaximumY() + 1 - minimumY,
++							BlockStateWrapper.fromBlockState(run.getBlock(), run.getMetadata(), this.levelWrapper), biome));
++					}
++					int airBottom = points.isEmpty() ? 0 : points.get(points.size() - 1).topYBlockPos;
++					if (airBottom < maximumY + 1 - minimumY)
++						points.add(DhApiTerrainDataPoint.create((byte) 0, 0, LodUtil.MAX_MC_LIGHT, airBottom,
++							maximumY + 1 - minimumY, BlockStateWrapper.AIR, biome));
++					output.setApiDataPointColumn(x, z, EDhApiWorldGenerationStep.SURFACE, points);
++					if (output instanceof FullDataSourceV2) ((FullDataSourceV2) output).isEmpty = false;
++				}
++				firstZ = endZ;
+ 			}
+-			int airBottom = points.isEmpty() ? 0 : points.get(points.size() - 1).topYBlockPos;
+-			points.add(DhApiTerrainDataPoint.create((byte) 0, 0, LodUtil.MAX_MC_LIGHT, airBottom,
+-				maximumY + 1 - minimumY, BlockStateWrapper.AIR, biome));
+-			output.setApiDataPointColumn(x, z, EDhApiWorldGenerationStep.SURFACE, points);
++			firstX = endX;
+ 		}
+-		resultConsumer.accept(output);
+ 		if (System.getProperty("rwg.profileRenderMode") != null)
+ 			System.out.println("[RWG-AUDIT] rough-bridge-end chunk=[" + chunkPosMinX + "," + chunkPosMinZ
+-				+ "] snapshots=[" + snapshots.size() + "] elapsedMs=["
++				+ "] snapshots=[" + previewCount + "] elapsedMs=["
+ 				+ ((System.nanoTime() - auditStartedNanos) / 1_000_000L) + "]");
+ 	}
+ 
+@@ -676,10 +737,10 @@ public class DhRoughSurfaceGenerator implements IRoughGenerator
+ 							
+ 							// fallback in the off chance that every biome the chunk generates is invalid
+ 							if (fallbackBlockRef.get() == null
+-								&& chunkWrapper.getChunkPos().equals(centerChunkPos)
+-								&& chunkWrapper.getChunkPos().contains(centerBlockPos))
++					&& chunkWrapper.getChunkPos().equals(centerChunkPos)
++					&& chunkWrapper.getChunkPos().contains(centerBlockPos))
+ 							{
+-								fallbackBlockRef.set(block);
++					fallbackBlockRef.set(block);
+ 							}
+ 						}
+ 					}
+diff --git a/dh/coreSubProjects/core/src/main/java/com/seibel/distanthorizons/core/dataObjects/fullData/sources/FullDataSourceV2.java b/dh/coreSubProjects/core/src/main/java/com/seibel/distanthorizons/core/dataObjects/fullData/sources/FullDataSourceV2.java
+index 4bb1f2247..f14c501bb 100644
+--- a/dh/coreSubProjects/core/src/main/java/com/seibel/distanthorizons/core/dataObjects/fullData/sources/FullDataSourceV2.java
++++ b/dh/coreSubProjects/core/src/main/java/com/seibel/distanthorizons/core/dataObjects/fullData/sources/FullDataSourceV2.java
+@@ -535,6 +535,8 @@ public class FullDataSourceV2
+ 				
+ 				
+ 				
++				// Persist changes to capture authority even if the column geometry is identical.
++				dataChanged |= thisGenState != inputGenState;
+ 				// check if the data changed
+ 				if (this.dataPoints[recipientIndex] == null)
+ 				{
+@@ -622,6 +624,7 @@ public class FullDataSourceV2
+ 				
+ 				// world gen //
+ 				byte inputGenStep = determineMinWorldGenStepForTwoByTwoColumn(inputDataSource.columnGenerationSteps, x, z);
++				dataChanged |= this.columnGenerationSteps.getByte(recipientIndex) != inputGenStep;
+ 				this.columnGenerationSteps.set(recipientIndex, inputGenStep);
+ 				
+ 				
+diff --git a/dh/coreSubProjects/core/src/main/java/com/seibel/distanthorizons/core/dataObjects/render/bufferBuilding/BufferQuad.java b/dh/coreSubProjects/core/src/main/java/com/seibel/distanthorizons/core/dataObjects/render/bufferBuilding/BufferQuad.java
+index 09c9e5e1a..2b936d6f7 100644
+--- a/dh/coreSubProjects/core/src/main/java/com/seibel/distanthorizons/core/dataObjects/render/bufferBuilding/BufferQuad.java
++++ b/dh/coreSubProjects/core/src/main/java/com/seibel/distanthorizons/core/dataObjects/render/bufferBuilding/BufferQuad.java
+@@ -73,8 +73,6 @@ public final class BufferQuad
+ 	//=============//
+ 	//region
+ 	
+-	short[] cornerHeights;
+-
+ 	public BufferQuad() {}
+ 	
+ 	public void set(short x, short y, short z, short widthEastWest, short widthNorthSouthOrHeight,
+@@ -91,7 +89,6 @@ public final class BufferQuad
+ 			throw new IllegalArgumentException("Negative sized quad!");
+ 		}
+ 		
+-		this.cornerHeights = null;
+ 		this.x = x;
+ 		this.y = y;
+ 		this.z = z;
+diff --git a/dh/coreSubProjects/core/src/main/java/com/seibel/distanthorizons/core/dataObjects/render/bufferBuilding/ColumnBox.java b/dh/coreSubProjects/core/src/main/java/com/seibel/distanthorizons/core/dataObjects/render/bufferBuilding/ColumnBox.java
+index 19f05a415..6415102e7 100644
+--- a/dh/coreSubProjects/core/src/main/java/com/seibel/distanthorizons/core/dataObjects/render/bufferBuilding/ColumnBox.java
++++ b/dh/coreSubProjects/core/src/main/java/com/seibel/distanthorizons/core/dataObjects/render/bufferBuilding/ColumnBox.java
+@@ -42,6 +42,9 @@ public class ColumnBox
+ {
+ 	private static final IMinecraftRenderWrapper MC_RENDER = SingletonInjector.INSTANCE.get(IMinecraftRenderWrapper.class);
+ 	
++	// The cold-run harness can compare stock meshing with the same instrumented build.
++	private static final boolean PACKED_SIDE_CULL = !Boolean.getBoolean("rwg.dh.disablePackedSideCull");
++
+ 	/** 
+ 	 * if the skylight has this value that means
+ 	 * that block position is covered/occluded by an adjacent block/column.
+@@ -268,6 +271,13 @@ public class ColumnBox
+ 		short x, short yMin, short z, short horizontalBlockWidth, short ySize,
+ 		int color, byte irisBlockMaterialId, byte blockLight)
+ 	{
++		int sectionWidth = horizontalBlockWidth * ColumnRenderSource.WIDTH;
++		if (PACKED_SIDE_CULL && adjacentIsSameDetailLevel && x > 0 && x < sectionWidth
++			&& z > 0 && z < sectionWidth && isFullyCovered(adjColumnView, yMin, yMin + ySize))
++		{
++			return;
++		}
++
+ 		// pooled arrays
+ 		LongArrayList segments = phantomArrayCheckout.getLongArray(0, 0);
+ 		LongArrayList newSegments = phantomArrayCheckout.getLongArray(1, 0);
+@@ -443,6 +453,49 @@ public class ColumnBox
+ 		}
+ 	}
+ 	
++	/** Opaque interior coverage needs no light segmentation. Bounds are half-open. */
++	static boolean isFullyCovered(ColumnRenderView adjacent, int bottom, int top)
++	{
++		if (top <= bottom || adjacent.size == 0 || RenderDataPointUtil.hasZeroHeight(adjacent.get(0))) return false;
++		int height = top - bottom;
++		if (height <= Long.SIZE)
++		{
++			long remaining = -1L >>> (Long.SIZE - height);
++			for (int i = 0; i < adjacent.size; i++)
++			{
++				long run = adjacent.get(i);
++				if (!isOpaqueCover(run)) continue;
++				int start = Math.max(bottom, RenderDataPointUtil.getYMin(run));
++				int end = Math.min(top, RenderDataPointUtil.getYMax(run));
++				if (end <= start) continue;
++				remaining &= ~((-1L >>> (Long.SIZE - (end - start))) << (start - bottom));
++				if (remaining == 0) return true;
++			}
++			return false;
++		}
++
++		// Deep terrain is often a single run. Walk descending intervals without expanding them into words.
++		int uncoveredTop = top;
++		for (int i = 0; i < adjacent.size; i++)
++		{
++			long run = adjacent.get(i);
++			if (!isOpaqueCover(run)) continue;
++			int runBottom = RenderDataPointUtil.getYMin(run);
++			int runTop = RenderDataPointUtil.getYMax(run);
++			if (runBottom >= uncoveredTop) continue;
++			if (runTop < uncoveredTop) return false;
++			uncoveredTop = runBottom;
++			if (uncoveredTop <= bottom) return true;
++		}
++		return false;
++	}
++
++	private static boolean isOpaqueCover(long run)
++	{
++		return RenderDataPointUtil.doesDataPointExist(run) && !RenderDataPointUtil.hasZeroHeight(run)
++			&& RenderDataPointUtil.getAlpha(run) == 255;
++	}
++
+ 	/**
+ 	 * Apply the new light value over the given y range,
+ 	 * splitting segments as needed
+diff --git a/dh/coreSubProjects/core/src/main/java/com/seibel/distanthorizons/core/dataObjects/render/bufferBuilding/LodBufferContainer.java b/dh/coreSubProjects/core/src/main/java/com/seibel/distanthorizons/core/dataObjects/render/bufferBuilding/LodBufferContainer.java
+index f702a5e35..a153152c5 100644
+--- a/dh/coreSubProjects/core/src/main/java/com/seibel/distanthorizons/core/dataObjects/render/bufferBuilding/LodBufferContainer.java
++++ b/dh/coreSubProjects/core/src/main/java/com/seibel/distanthorizons/core/dataObjects/render/bufferBuilding/LodBufferContainer.java
+@@ -19,6 +19,7 @@
+ 
+ package com.seibel.distanthorizons.core.dataObjects.render.bufferBuilding;
+ 
++import com.seibel.distanthorizons.core.util.LodProfile;
+ import com.seibel.distanthorizons.api.interfaces.render.renderDef.AbstractDhApiRenderDefinition;
+ import com.seibel.distanthorizons.api.interfaces.render.renderDef.objects.IDhApiTerrainBufferContainer;
+ import com.seibel.distanthorizons.api.interfaces.render.renderDef.objects.IDhApiVertexBufferWrapper;
+@@ -62,6 +63,7 @@ public class LodBufferContainer implements IDhApiTerrainBufferContainer, AutoClo
+ 	public final long pos;
+ 	
+ 	public boolean buffersUploaded = false;
++	public boolean profileDrawRecorded;
+ 	
+ 	/**
+ 	 * final since this whole object would need to be recreated
+diff --git a/dh/coreSubProjects/core/src/main/java/com/seibel/distanthorizons/core/dataObjects/render/bufferBuilding/LodQuadBuilder.java b/dh/coreSubProjects/core/src/main/java/com/seibel/distanthorizons/core/dataObjects/render/bufferBuilding/LodQuadBuilder.java
+index 509b74316..d920aa50d 100644
+--- a/dh/coreSubProjects/core/src/main/java/com/seibel/distanthorizons/core/dataObjects/render/bufferBuilding/LodQuadBuilder.java
++++ b/dh/coreSubProjects/core/src/main/java/com/seibel/distanthorizons/core/dataObjects/render/bufferBuilding/LodQuadBuilder.java
+@@ -26,6 +26,7 @@ import com.seibel.distanthorizons.api.enums.config.EDhApiGrassSideRendering;
+ import com.seibel.distanthorizons.api.enums.rendering.EDhApiBlockMaterial;
+ import com.seibel.distanthorizons.api.enums.rendering.EDhApiDebugRendering;
+ import com.seibel.distanthorizons.core.config.Config;
++import com.seibel.distanthorizons.core.pos.DhSectionPos;
+ import com.seibel.distanthorizons.core.dependencyInjection.SingletonInjector;
+ import com.seibel.distanthorizons.core.enums.EDhDirection;
+ import com.seibel.distanthorizons.core.logging.DhLogger;
+@@ -45,6 +46,11 @@ import org.jetbrains.annotations.Nullable;
+  */
+ public class LodQuadBuilder implements AutoCloseable
+ {
++	public static boolean canFitSection(long pos)
++	{
++		return DhSectionPos.getDetailLevel(pos) < Short.SIZE - 1;
++	}
++
+ 	private static final DhLogger LOGGER = new DhLoggerBuilder().build();
+ 	private static final IMinecraftRenderWrapper MC_RENDER = SingletonInjector.INSTANCE.get(IMinecraftRenderWrapper.class);
+ 	
+@@ -229,28 +235,6 @@ public class LodQuadBuilder implements AutoCloseable
+ 		quadList.add(quad);
+ 	}
+ 	
+-	public void addSurface(short x, short z, short width, short[] heights, int color, byte material)
+-	{
+-		this.addQuadUp(x, heights[0], z, width, color, (short) 0, material, (byte) 15, (byte) 0);
+-		ArrayList<BufferQuad> quads = (this.doTransparency && ColorUtil.getAlpha(color) < 255)
+-			? this.transparentQuads[EDhDirection.UP.faceIndex] : this.opaqueQuads[EDhDirection.UP.faceIndex];
+-		quads.get(quads.size() - 1).cornerHeights = heights;
+-	}
+-
+-	public void addSurfaceSkirt(EDhDirection direction, short x, short z, short width,
+-		short first, short second, int color)
+-	{
+-		short bottom = (short) Math.max(0, Math.min(first, second) - Math.max(16, width));
+-		if (first == bottom && second == bottom) return;
+-		BufferQuad quad = this.getOrCreateBufferQuad();
+-		quad.set(x, bottom, z, width, (short) 1, color, (short) 0, (byte) 0, (byte) 15, (byte) 0, direction);
+-		int[][] corners = DIRECTION_VERTEX_IBO_QUAD[direction.faceIndex];
+-		quad.cornerHeights = new short[4];
+-		for (int i = 0; i < 4; i++)
+-			quad.cornerHeights[i] = corners[i][1] == 0 ? bottom : corners[i][0] == 0 ? first : second;
+-		this.opaqueQuads[direction.faceIndex].add(quad);
+-	}
+-
+ 	public void addQuadDown(
+ 		short x, short y, short z, 
+ 		short blockWidth, 
+@@ -479,14 +463,14 @@ public class LodQuadBuilder implements AutoCloseable
+ 			}
+ 			
+ 			
+-			this.putVertex(bb, (short) (quad.x + dx), (quad.cornerHeights == null ? (short) (quad.y + dy) : quad.cornerHeights[i]), (short) (quad.z + dz),
++			this.putVertex(bb, (short) (quad.x + dx), (short) (quad.y + dy), (short) (quad.z + dz),
+ 					quad.hasError ? ColorUtil.RED : color,
+ 					quad.hasError ? 0 : normalIndex,
+ 					quad.hasError ? 0 : quad.irisBlockMaterialId,
+ 					quad.hasError ? 15 : quad.skyLight,
+ 					quad.hasError ? 15 : quad.blockLight,
+ 					quad.hasError ? 0 : quad.textureTileId,
+-					quad.cornerHeights == null ? mx : 0, quad.cornerHeights == null ? my : 0, quad.cornerHeights == null ? mz : 0);
++					mx, my, mz);
+ 		}
+ 	}
+ 	private void putVertex(
+diff --git a/dh/coreSubProjects/core/src/main/java/com/seibel/distanthorizons/core/file/fullDatafile/GeneratedFullDataSourceProvider.java b/dh/coreSubProjects/core/src/main/java/com/seibel/distanthorizons/core/file/fullDatafile/GeneratedFullDataSourceProvider.java
+index 1be80b134..7da50c9a3 100644
+--- a/dh/coreSubProjects/core/src/main/java/com/seibel/distanthorizons/core/file/fullDatafile/GeneratedFullDataSourceProvider.java
++++ b/dh/coreSubProjects/core/src/main/java/com/seibel/distanthorizons/core/file/fullDatafile/GeneratedFullDataSourceProvider.java
+@@ -372,7 +372,8 @@ public class GeneratedFullDataSourceProvider extends FullDataSourceProviderV2 im
+ 		
+ 		EDhApiWorldGenerationStep requiredWorldGenStep;
+ 		EDhApiGeneratorPlan genPlan = this.getGeneratorPlan();
+-		if (genPlan == EDhApiGeneratorPlan.SURFACE_ONLY)
++		boolean persistedBlockPreviews = worldGenQueue.usesPersistedBlockPreviews();
++		if (persistedBlockPreviews || genPlan == EDhApiGeneratorPlan.SURFACE_ONLY)
+ 		{
+ 			requiredWorldGenStep = EDhApiWorldGenerationStep.SURFACE;
+ 		}
+@@ -405,7 +406,8 @@ public class GeneratedFullDataSourceProvider extends FullDataSourceProviderV2 im
+ 						byte genStepByte = columnGenStepArray.getByte(i);
+ 						if (genStepByte == EDhApiWorldGenerationStep.EMPTY.value
+ 							|| genStepByte == EDhApiWorldGenerationStep.DOWN_SAMPLED.value
+-							|| genStepByte <= requiredWorldGenStep.value)
++							|| genStepByte < requiredWorldGenStep.value
++							|| (!persistedBlockPreviews && genStepByte == requiredWorldGenStep.value))
+ 						{
+ 							positionFullyGenerated = false;
+ 							break;
+diff --git a/dh/coreSubProjects/core/src/main/java/com/seibel/distanthorizons/core/file/fullDatafile/V2/FullDataUpdatePropagatorV2.java b/dh/coreSubProjects/core/src/main/java/com/seibel/distanthorizons/core/file/fullDatafile/V2/FullDataUpdatePropagatorV2.java
+index 9ff417502..4d98827c1 100644
+--- a/dh/coreSubProjects/core/src/main/java/com/seibel/distanthorizons/core/file/fullDatafile/V2/FullDataUpdatePropagatorV2.java
++++ b/dh/coreSubProjects/core/src/main/java/com/seibel/distanthorizons/core/file/fullDatafile/V2/FullDataUpdatePropagatorV2.java
+@@ -1,5 +1,6 @@
+ package com.seibel.distanthorizons.core.file.fullDatafile.V2;
+ 
++import com.seibel.distanthorizons.core.util.LodProfile;
+ import com.seibel.distanthorizons.api.interfaces.render.renderDef.IDhApiDebugWireframeRenderer;
+ import com.seibel.distanthorizons.core.config.Config;
+ import com.seibel.distanthorizons.core.dataObjects.fullData.sources.FullDataSourceV2;
+@@ -251,8 +252,11 @@ public class FullDataUpdatePropagatorV2 implements IDebugRenderable, AutoCloseab
+ 										// can return null when the file handler is being shut down
+ 										if (childOutputDataSource != null)
+ 										{
+-											parentUpdated = parentInputDataSource.updateFromDataSource(childOutputDataSource) 
+-												| parentUpdated;
++											if (parentInputDataSource.updateFromDataSource(childOutputDataSource))
++											{
++												parentUpdated = true;
++												if (LodProfile.ENABLED) LodProfile.event("parent", childOutputPos, parentInputPos);
++											}
+ 										}
+ 									}
+ 								}
+diff --git a/dh/coreSubProjects/core/src/main/java/com/seibel/distanthorizons/core/file/fullDatafile/V2/FullDataUpdaterV2.java b/dh/coreSubProjects/core/src/main/java/com/seibel/distanthorizons/core/file/fullDatafile/V2/FullDataUpdaterV2.java
+index d81b9f048..1821837ba 100644
+--- a/dh/coreSubProjects/core/src/main/java/com/seibel/distanthorizons/core/file/fullDatafile/V2/FullDataUpdaterV2.java
++++ b/dh/coreSubProjects/core/src/main/java/com/seibel/distanthorizons/core/file/fullDatafile/V2/FullDataUpdaterV2.java
+@@ -1,5 +1,6 @@
+ package com.seibel.distanthorizons.core.file.fullDatafile.V2;
+ 
++import com.seibel.distanthorizons.core.util.LodProfile;
+ import com.seibel.distanthorizons.api.enums.config.EDhApiDataCompressionMode;
+ import com.seibel.distanthorizons.api.interfaces.render.renderDef.IDhApiDebugWireframeRenderer;
+ import com.seibel.distanthorizons.core.config.Config;
+@@ -160,6 +161,7 @@ public class FullDataUpdaterV2 implements IDebugRenderable, AutoCloseable
+ 							if (dto != null)
+ 							{
+ 								this.provider.repo.save(dto);
++								LodProfile.section("database-write", updatePos);
+ 							}
+ 						}
+ 						
+diff --git a/dh/coreSubProjects/core/src/main/java/com/seibel/distanthorizons/core/generation/DhWorldGenerator.java b/dh/coreSubProjects/core/src/main/java/com/seibel/distanthorizons/core/generation/DhWorldGenerator.java
+index e22c4f4db..755e1d7de 100644
+--- a/dh/coreSubProjects/core/src/main/java/com/seibel/distanthorizons/core/generation/DhWorldGenerator.java
++++ b/dh/coreSubProjects/core/src/main/java/com/seibel/distanthorizons/core/generation/DhWorldGenerator.java
+@@ -107,12 +107,17 @@ public class DhWorldGenerator implements IDhApiWorldGenerator
+ 	//======================//
+ 	//region
+ 	
++	public boolean usesPersistedBlockPreviews()
++	{
++		return this.roughGenerator != null && this.roughGenerator.supportsPersistedBlockPreviews();
++	}
++
+ 	@Override
+ 	public byte getSmallestDataDetailLevel() { return LodUtil.BLOCK_DETAIL_LEVEL; }
+ 	@Override
+ 	public byte getLargestDataDetailLevel() 
+ 	{ 
+-		if (Config.Common.WorldGenerator.generatorPlan.get().surfaceGenEnabled)
++		if (!this.usesPersistedBlockPreviews() && Config.Common.WorldGenerator.generatorPlan.get().surfaceGenEnabled)
+ 		{
+ 			// we can generate any LOD detail level
+ 			return (byte) (LodUtil.BLOCK_DETAIL_LEVEL + 12);
+@@ -160,7 +165,7 @@ public class DhWorldGenerator implements IDhApiWorldGenerator
+ 			return CompletableFuture.completedFuture(null);
+ 		}
+ 		
+-		if (!"rough".equalsIgnoreCase(auditMode) && chunkGenAllowedForDetailLevel(detailLevel))
++		if (!this.usesPersistedBlockPreviews() && !"rough".equalsIgnoreCase(auditMode) && chunkGenAllowedForDetailLevel(detailLevel))
+ 		{
+ 			CompletableFuture<Void> future = this.generateChunksAsync(
+ 				chunkPosMinX, chunkPosMinZ,
+diff --git a/dh/coreSubProjects/core/src/main/java/com/seibel/distanthorizons/core/generation/queues/IFullDataSourceRetrievalQueue.java b/dh/coreSubProjects/core/src/main/java/com/seibel/distanthorizons/core/generation/queues/IFullDataSourceRetrievalQueue.java
+index 55b92fc5d..150065774 100644
+--- a/dh/coreSubProjects/core/src/main/java/com/seibel/distanthorizons/core/generation/queues/IFullDataSourceRetrievalQueue.java
++++ b/dh/coreSubProjects/core/src/main/java/com/seibel/distanthorizons/core/generation/queues/IFullDataSourceRetrievalQueue.java
+@@ -57,6 +57,8 @@ public interface IFullDataSourceRetrievalQueue extends Closeable
+ 	 * Detail level is absolute, not section;
+ 	 * IE 0 = Block, 1 = 2x2 blocks, etc.
+ 	 */
++	default boolean usesPersistedBlockPreviews() { return false; }
++
+ 	byte lowestDataDetail();
+ 	/** 
+ 	 * The smallest numerical detail level. <br>
+diff --git a/dh/coreSubProjects/core/src/main/java/com/seibel/distanthorizons/core/generation/queues/WorldGenerationQueue.java b/dh/coreSubProjects/core/src/main/java/com/seibel/distanthorizons/core/generation/queues/WorldGenerationQueue.java
+index a7cdadf53..222e80af2 100644
+--- a/dh/coreSubProjects/core/src/main/java/com/seibel/distanthorizons/core/generation/queues/WorldGenerationQueue.java
++++ b/dh/coreSubProjects/core/src/main/java/com/seibel/distanthorizons/core/generation/queues/WorldGenerationQueue.java
+@@ -19,6 +19,7 @@
+ 
+ package com.seibel.distanthorizons.core.generation.queues;
+ 
++import com.seibel.distanthorizons.core.util.LodProfile;
+ import com.seibel.distanthorizons.api.enums.worldGeneration.EDhApiDistantGeneratorMode;
+ import com.seibel.distanthorizons.api.enums.worldGeneration.EDhApiGeneratorPlan;
+ import com.seibel.distanthorizons.api.interfaces.override.worldGenerator.IDhApiWorldGenerator;
+@@ -30,6 +31,7 @@ import com.seibel.distanthorizons.core.dataObjects.fullData.sources.FullDataSour
+ import com.seibel.distanthorizons.core.dependencyInjection.SingletonInjector;
+ import com.seibel.distanthorizons.core.file.fullDatafile.V2.FullDataSourceProviderV2;
+ import com.seibel.distanthorizons.core.generation.DhLightingEngine;
++import com.seibel.distanthorizons.core.generation.DhWorldGenerator;
+ import com.seibel.distanthorizons.core.generation.tasks.DataSourceRetrievalResult;
+ import com.seibel.distanthorizons.core.generation.tasks.DataSourceRetrievalTask;
+ import com.seibel.distanthorizons.core.level.IDhServerLevel;
+@@ -90,7 +92,7 @@ public class WorldGenerationQueue implements IFullDataSourceRetrievalQueue, IDeb
+ 	 */
+ 	private final ExecutorService queueingThread = ThreadUtil.makeSingleThreadPool("World Gen Queue");
+ 	private boolean generationQueueRunning = false;
+-	private DhBlockPos2D generationTargetPos = DhBlockPos2D.ZERO;
++	private volatile DhBlockPos2D generationTargetPos = DhBlockPos2D.ZERO;
+ 		
+ 	/** just used for rendering to the F3 menu */
+ 	private long estimatedRemainingChunkCount = 0;
+@@ -167,6 +169,7 @@ public class WorldGenerationQueue implements IFullDataSourceRetrievalQueue, IDeb
+ 				return existingTask;
+ 			}
+ 			
++			LodProfile.section("queued", pos);
+ 			return new DataSourceRetrievalTask(pos, finalRequiredDataDetail);
+ 		});
+ 		if (System.getProperty("rwg.profileRenderMode") != null)
+@@ -300,19 +303,26 @@ public class WorldGenerationQueue implements IFullDataSourceRetrievalQueue, IDeb
+ 		}
+ 		
+ 		
++		boolean blockPreviews = this.usesPersistedBlockPreviews();
+ 		// find the closest task
+ 		TaskDistancePair closestTaskPair = this.waitingTaskByPos.reduceEntries(1024,
+ 			// get the target distance for each task
+ 			(Map.Entry<Long, DataSourceRetrievalTask> entry) ->
+ 			{ 
+ 				DataSourceRetrievalTask task = entry.getValue();
+-				int distance = DhSectionPos.getCenterBlockPos(task.pos).chebyshevDist(targetPos);
+-				distance /= DhSectionPos.getDetailLevel(task.pos); // generate low detail LODs first 
++				int distance = blockPreviews
++					? Math.max(0, DhSectionPos.getChebyshevSignedBlockDistance(task.pos, targetPos))
++					: DhSectionPos.getCenterBlockPos(task.pos).chebyshevDist(targetPos) / DhSectionPos.getDetailLevel(task.pos);
+ 				return new TaskDistancePair(entry.getValue(), distance);
+ 			},
+ 			// find the closest task
+ 			(TaskDistancePair aTaskPair, TaskDistancePair bTaskPair) ->
+ 			{
++				if (blockPreviews && aTaskPair.dist == bTaskPair.dist)
++				{
++					return DhSectionPos.getDetailLevel(aTaskPair.task.pos) < DhSectionPos.getDetailLevel(bTaskPair.task.pos)
++						? aTaskPair : bTaskPair;
++				}
+ 				return (aTaskPair.dist < bTaskPair.dist) ? aTaskPair : bTaskPair;
+ 			});
+ 		
+@@ -388,6 +398,7 @@ public class WorldGenerationQueue implements IFullDataSourceRetrievalQueue, IDeb
+ 		//	&& worldGenTask.requestDetailLevel <= this.lowestDataDetail,
+ 		//	"World gen task started that isn't within the range that the generator can create.");
+ 		
++		LodProfile.section("generation-start", taskPos);
+ 		long generationStartMsTime = System.currentTimeMillis();
+ 		CompletableFuture<FullDataSourceV2> generationFuture = this.startGenerationEvent(worldGenTask);
+ 		
+@@ -421,6 +432,7 @@ public class WorldGenerationQueue implements IFullDataSourceRetrievalQueue, IDeb
+ 				}
+ 				else
+ 				{
++					LodProfile.section("generation-end", taskPos);
+ 					fullDataSource.recordLastSeen();
+ 					
+ 					LodUtil.assertTrue(taskRemoved, "Unable to find in progress generator task with position ["+DhSectionPos.toString(taskPos)+"]");
+@@ -667,6 +679,12 @@ public class WorldGenerationQueue implements IFullDataSourceRetrievalQueue, IDeb
+ 	@Override public int getWaitingTaskCount() { return this.waitingTaskByPos.size(); }
+ 	@Override public int getInProgressTaskCount() { return this.inProgressGenTasksByLodPos.size(); }
+ 	
++	@Override
++	public boolean usesPersistedBlockPreviews()
++	{
++		return this.generator instanceof DhWorldGenerator && ((DhWorldGenerator) this.generator).usesPersistedBlockPreviews();
++	}
++
+ 	@Override public byte lowestDataDetail() { return this.generator.getLargestDataDetailLevel(); }
+ 	@Override public byte highestDataDetail() { return this.generator.getSmallestDataDetailLevel(); }
+ 	
+diff --git a/dh/coreSubProjects/core/src/main/java/com/seibel/distanthorizons/core/render/QuadTree/LodQuadTree.java b/dh/coreSubProjects/core/src/main/java/com/seibel/distanthorizons/core/render/QuadTree/LodQuadTree.java
+index cc7abe7c5..44ba48c65 100644
+--- a/dh/coreSubProjects/core/src/main/java/com/seibel/distanthorizons/core/render/QuadTree/LodQuadTree.java
++++ b/dh/coreSubProjects/core/src/main/java/com/seibel/distanthorizons/core/render/QuadTree/LodQuadTree.java
+@@ -37,6 +37,7 @@ import com.seibel.distanthorizons.core.logging.DhLoggerBuilder;
+ import com.seibel.distanthorizons.core.pos.blockPos.DhBlockPos;
+ import com.seibel.distanthorizons.core.pos.blockPos.DhBlockPos2D;
+ import com.seibel.distanthorizons.core.pos.DhSectionPos;
++import com.seibel.distanthorizons.core.util.LodProfile;
+ import com.seibel.distanthorizons.core.render.CameraZoom;
+ import com.seibel.distanthorizons.core.render.RenderBufferHandler;
+ import com.seibel.distanthorizons.core.render.renderer.DebugWireframeHandler;
+@@ -136,6 +137,7 @@ public class LodQuadTree extends QuadTree<LodRenderSection> implements IDebugRen
+ 	private double detailDropOffLogBase;
+ 	
+ 	/** the {@link DhSectionPos} that need to be retrieved/generated */
++	private volatile DhBlockPos2D retrievalPlayerPos = DhBlockPos2D.ZERO;
+ 	private final Set<Long> missingGenerationPosSet = Collections.newSetFromMap(new ConcurrentHashMap<>()); // concurrency is annoying but required due to needing to add/remove items in the world gen future
+ 	private final Set<Long> queuedGenerationPosSet = Collections.newSetFromMap(new ConcurrentHashMap<>());
+ 	/** cached array to prevent having to re-allocate it each tick */
+@@ -241,6 +243,9 @@ public class LodQuadTree extends QuadTree<LodRenderSection> implements IDebugRen
+ 		
+ 		
+ 		
++		this.retrievalPlayerPos = playerPos;
++		if (LodProfile.ENABLED) LodProfile.sampleExecutors(this.missingGenerationPosSet.size());
++
+ 		// don't tick the tree if a modification is still going
+ 		if (this.treeTickLock.tryLock())
+ 		{
+@@ -515,7 +520,7 @@ public class LodQuadTree extends QuadTree<LodRenderSection> implements IDebugRen
+ 					{
+ 						int missingPosCountBeforeQueuing = this.missingGenerationPosSet.size();
+ 						
+-						this.startQueuedRetrievalTasks(playerPos);
++						this.startQueuedRetrievalTasks(this.retrievalPlayerPos);
+ 						
+ 						
+ 						boolean workRemaining = !this.missingGenerationPosSet.isEmpty();
+@@ -608,7 +613,7 @@ public class LodQuadTree extends QuadTree<LodRenderSection> implements IDebugRen
+ 		//region
+ 		
+ 		// load every node for rendering
+-		if (!renderSection.gpuUploadInProgress()
++		if (renderSection.canBuildMesh() && !renderSection.gpuUploadInProgress()
+ 			&& !renderSection.gpuUploadComplete())
+ 		{
+ 			this.tickNodeHolder.addLoadSection(renderSection);
+@@ -619,7 +624,7 @@ public class LodQuadTree extends QuadTree<LodRenderSection> implements IDebugRen
+ 		expectedDetailLevel = (byte) Math.min(expectedDetailLevel, this.minRootRenderDetailLevel);
+ 		expectedDetailLevel += DhSectionPos.SECTION_MINIMUM_DETAIL_LEVEL;
+ 		
+-		if (DhSectionPos.getDetailLevel(quadNode.sectionPos) > expectedDetailLevel)
++		if (!renderSection.canBuildMesh() || DhSectionPos.getDetailLevel(quadNode.sectionPos) > expectedDetailLevel)
+ 		{
+ 			return this.onDetailLevelTooLow(playerPos, rootNode, quadNode);
+ 		}
+@@ -804,7 +809,7 @@ public class LodQuadTree extends QuadTree<LodRenderSection> implements IDebugRen
+ 			}
+ 			
+ 			LodRenderSection renderSection = this.tryGetValue(pos);
+-			if (renderSection != null)
++			if (renderSection != null && renderSection.canBuildMesh())
+ 			{
+ 				// the section only needs to be updated if a buffer is currently present 
+ 				if (renderSection.gpuUploadComplete())
+@@ -868,8 +873,17 @@ public class LodQuadTree extends QuadTree<LodRenderSection> implements IDebugRen
+ 		// sort the nodes from nearest to farthest
+ 		this.sortedMissingPosList.clear();
+ 		this.sortedMissingPosList.addAll(this.missingGenerationPosSet);
++		boolean blockPreviews = this.level.getClientLevelWrapper().hasBlockPreviews();
+ 		this.sortedMissingPosList.sort((posA, posB) ->
+ 		{
++			if (blockPreviews)
++			{
++				int aDist = Math.max(0, DhSectionPos.getChebyshevSignedBlockDistance(posA, playerPos));
++				int bDist = Math.max(0, DhSectionPos.getChebyshevSignedBlockDistance(posB, playerPos));
++				int distanceOrder = Integer.compare(aDist, bDist);
++				return distanceOrder != 0 ? distanceOrder
++					: Byte.compare(DhSectionPos.getDetailLevel(posA), DhSectionPos.getDetailLevel(posB));
++			}
+ 			int aDist = DhSectionPos.getManhattanBlockDistance(posA, playerPos);
+ 			int bDist = DhSectionPos.getManhattanBlockDistance(posB, playerPos);
+ 			return Integer.compare(aDist, bDist);
+@@ -1025,7 +1039,6 @@ public class LodQuadTree extends QuadTree<LodRenderSection> implements IDebugRen
+ 	/** Does nothing if the missing positions are already queued. */
+ 	private void tryQueuePosForRetrieval(long pos)
+ 	{
+-		if (this.level.getClientLevelWrapper().hasTransientTerrain()) return;
+ 		byte worldGenDetail = DhSectionPos.getDetailLevel(pos);
+ 		LongArrayList missingPosList = this.fullDataSourceProvider.getPositionsToRetrieve(pos, worldGenDetail);
+ 		if (missingPosList == null)
+diff --git a/dh/coreSubProjects/core/src/main/java/com/seibel/distanthorizons/core/render/QuadTree/LodRenderSection.java b/dh/coreSubProjects/core/src/main/java/com/seibel/distanthorizons/core/render/QuadTree/LodRenderSection.java
+index 49a5de437..ae545005f 100644
+--- a/dh/coreSubProjects/core/src/main/java/com/seibel/distanthorizons/core/render/QuadTree/LodRenderSection.java
++++ b/dh/coreSubProjects/core/src/main/java/com/seibel/distanthorizons/core/render/QuadTree/LodRenderSection.java
+@@ -19,6 +19,7 @@
+ 
+ package com.seibel.distanthorizons.core.render.QuadTree;
+ 
++import com.seibel.distanthorizons.core.util.LodProfile;
+ import com.seibel.distanthorizons.api.enums.rendering.EDhApiTransparency;
+ import com.seibel.distanthorizons.api.interfaces.render.renderDef.IDhApiDebugWireframeRenderer;
+ import com.seibel.distanthorizons.core.config.Config;
+@@ -134,10 +135,15 @@ public class LodRenderSection implements IDebugRenderable, AutoCloseable
+ 	//======================================//
+ 	//region render data uploading
+ 	
++	boolean canBuildMesh()
++	{
++		return LodQuadBuilder.canFitSection(this.pos) || !this.clientLevelWrapper.hasBlockPreviews();
++	}
++
+ 	/** @return true if the upload started, false if it wasn't able to for any reason */
+ 	public synchronized boolean uploadRenderDataToGpuAsync()
+ 	{
+-		if (this.getAndBuildRenderDataFutureRef.get() != null)
++		if (!this.canBuildMesh() || this.getAndBuildRenderDataFutureRef.get() != null)
+ 		{
+ 			// don't accidentally queue multiple uploads at the same time
+ 			return false;
+@@ -174,6 +180,7 @@ public class LodRenderSection implements IDebugRenderable, AutoCloseable
+ 			this.getAndBuildRenderDataRunnable = () ->
+ 			{
+ 				final long auditBuildStartedNanos = System.nanoTime();
++				LodProfile.section("loader-start", this.pos);
+ 				try
+ 				{
+ 					// build LOD data on a DH thread
+@@ -192,6 +199,7 @@ public class LodRenderSection implements IDebugRenderable, AutoCloseable
+ 						// create CPU vertex buffers
+ 						ArrayList<ByteBuffer> opaqueBuffers = lodQuadBuilder.makeOpaqueVertexBuffers(opaqueCheckout);
+ 						ArrayList<ByteBuffer> transparentBuffers = lodQuadBuilder.makeTransparentVertexBuffers(transparentCheckout);
++						LodProfile.section("mesh-built", this.pos);
+ 						if (System.getProperty("rwg.profileRenderMode") != null)
+ 						{
+ 							LOGGER.info("[RWG-AUDIT] mesh-built pos=[" + DhSectionPos.toString(this.pos)
+@@ -224,6 +232,7 @@ public class LodRenderSection implements IDebugRenderable, AutoCloseable
+ 					future.completeExceptionally(e);
+ 				}
+ 			};
++			LodProfile.section("loader-queued", this.pos);
+ 			executor.execute(this.getAndBuildRenderDataRunnable);
+ 			
+ 			return true;
+@@ -247,9 +256,7 @@ public class LodRenderSection implements IDebugRenderable, AutoCloseable
+ 	@Nullable
+ 	private synchronized LodQuadBuilder getAndBuildRenderData()
+ 	{
+-		boolean transientTerrain = this.clientLevelWrapper.hasTransientTerrain();
+-		boolean[] captured = transientTerrain ? new boolean[FullDataSourceV2.WIDTH * FullDataSourceV2.WIDTH] : null;
+-		try (ColumnRenderSource thisRenderSource = this.getRenderSourceForPos(this.pos, null, captured))
++		try (ColumnRenderSource thisRenderSource = this.getRenderSourceForPos(this.pos, null))
+ 		{
+ 			if (thisRenderSource == null)
+ 			{
+@@ -263,10 +270,10 @@ public class LodRenderSection implements IDebugRenderable, AutoCloseable
+ 			
+ 			
+ 			// get the adjacent positions
+-			try (ColumnRenderSource northRenderSource = this.getRenderSourceForPos(this.pos, EDhDirection.NORTH, null);
+-				ColumnRenderSource southRenderSource = this.getRenderSourceForPos(this.pos, EDhDirection.SOUTH, null);
+-				ColumnRenderSource eastRenderSource = this.getRenderSourceForPos(this.pos, EDhDirection.EAST, null);
+-				ColumnRenderSource westRenderSource = this.getRenderSourceForPos(this.pos, EDhDirection.WEST, null))
++			try (ColumnRenderSource northRenderSource = this.getRenderSourceForPos(this.pos, EDhDirection.NORTH);
++				ColumnRenderSource southRenderSource = this.getRenderSourceForPos(this.pos, EDhDirection.SOUTH);
++				ColumnRenderSource eastRenderSource = this.getRenderSourceForPos(this.pos, EDhDirection.EAST);
++				ColumnRenderSource westRenderSource = this.getRenderSourceForPos(this.pos, EDhDirection.WEST))
+ 			{
+ 				ColumnRenderSource[] adjacentRenderSections = new ColumnRenderSource[EDhDirection.CARDINAL_COMPASS.length];
+ 				adjacentRenderSections[EDhDirection.NORTH.compassIndex] = northRenderSource;
+@@ -282,9 +289,9 @@ public class LodRenderSection implements IDebugRenderable, AutoCloseable
+ 
+ 				// the render sources are only needed by this synchronous method,
+ 				// then they can be closed
++				LodProfile.section("geometry-start", this.pos);
+ 				ColumnRenderBufferBuilder.makeLodRenderData(lodQuadBuilder, thisRenderSource, this.clientLevelWrapper, adjacentRenderSections, adjIsSameDetailLevel);
+-				if (captured != null)
+-					this.clientLevelWrapper.appendTransientTerrain(this.pos, captured, lodQuadBuilder);
++				LodProfile.section("geometry-end", this.pos);
+ 				return lodQuadBuilder;
+ 			}
+ 			catch (Exception e)
+@@ -303,7 +310,7 @@ public class LodRenderSection implements IDebugRenderable, AutoCloseable
+ 	 * async is done so each thread can run without waiting on others 
+ 	 * @param direction the direction to load relative to the given position, null will return the given position
+ 	 */
+-	private ColumnRenderSource getRenderSourceForPos(long pos, @Nullable EDhDirection direction, boolean[] captured)
++	private ColumnRenderSource getRenderSourceForPos(long pos, @Nullable EDhDirection direction)
+ 	{
+ 		if (direction != null)
+ 		{
+@@ -315,22 +322,9 @@ public class LodRenderSection implements IDebugRenderable, AutoCloseable
+ 		try (FullDataSourceV2 fullDataSource =
+ 			// no direction means get the center LOD		
+ 			(direction == null)
+-				? this.getCenterSource(finalPos)
++				? this.fullDataSourceProvider.get(finalPos)
+ 				: this.fullDataSourceProvider.getAdjForDirection(finalPos, direction.opposite()))
+ 		{
+-			if (fullDataSource != null && this.clientLevelWrapper.hasTransientTerrain())
+-			{
+-				if (captured != null)
+-				{
+-					for (int x = 0; x < FullDataSourceV2.WIDTH; x++)
+-						for (int z = 0; z < FullDataSourceV2.WIDTH; z++)
+-						{
+-							it.unimi.dsi.fastutil.longs.LongArrayList column = fullDataSource.getColumnAtRelPos(x, z);
+-							captured[x * FullDataSourceV2.WIDTH + z] = column != null && !column.isEmpty();
+-						}
+-				}
+-				this.clientLevelWrapper.fillTransientTerrain(fullDataSource);
+-			}
+ 			ColumnRenderSource columnRenderSource = FullDataToRenderDataTransformer.transformFullDataToRenderSource(fullDataSource, this.clientLevelWrapper);
+ 			return columnRenderSource;
+ 		}
+@@ -340,13 +334,6 @@ public class LodRenderSection implements IDebugRenderable, AutoCloseable
+ 			return null;
+ 		}
+ 	}
+-	private FullDataSourceV2 getCenterSource(long pos)
+-	{
+-		FullDataSourceV2 source = this.fullDataSourceProvider.get(pos);
+-		return source == null && this.clientLevelWrapper.hasTransientTerrain()
+-			? FullDataSourceV2.createEmpty(pos) : source;
+-	}
+-
+ 	private boolean isAdjacentPosSameDetailLevel(EDhDirection direction)
+ 	{
+ 		long adjPos = DhSectionPos.getAdjacentPos(this.pos, direction);
+@@ -365,8 +352,7 @@ public class LodRenderSection implements IDebugRenderable, AutoCloseable
+ 	{
+ 		CompletableFuture<LodBufferContainer> uploadFuture = LodBufferContainer.tryMakeAndUploadBuffersAsync(
+ 			this.pos, this.clientLevelWrapper, 
+-			opaqueBuffers, 
+-			transparentBuffers);
++			opaqueBuffers, transparentBuffers);
+ 		uploadFuture.whenComplete((bufferContainer, e) ->
+ 		{
+ 			try
+@@ -397,6 +383,7 @@ public class LodRenderSection implements IDebugRenderable, AutoCloseable
+ 				
+ 				// upload complete
+ 				this.renderDataDirty = false;
++				LodProfile.section("gpu-uploaded", this.pos);
+ 				if (System.getProperty("rwg.profileRenderMode") != null && bufferContainer.buffersUploaded)
+ 				{
+ 					LodRenderer.recordAuditUpload();
+@@ -433,14 +420,12 @@ public class LodRenderSection implements IDebugRenderable, AutoCloseable
+ 	//region
+ 	
+ 	public boolean canRender() { return this.renderBufferContainer != null; }
+-	public boolean gpuUploadComplete() 
+-	{ 
+-		return this.renderBufferContainer != null
+-			// render dirty is here so we can trigger new GPU uploads
+-			// even if the render data is present
+-			&& !this.renderDataDirty; 
++	public boolean gpuUploadComplete()
++	{
++		return this.renderBufferContainer != null && !this.renderDataDirty;
+ 	}
+-	
++
++
+ 	public boolean getRenderingEnabled() { return this.renderingEnabled; }
+ 	public void setRenderingEnabled(boolean enabled) { this.renderingEnabled = enabled;}
+ 	
+diff --git a/dh/coreSubProjects/core/src/main/java/com/seibel/distanthorizons/core/wrapperInterfaces/world/IClientLevelWrapper.java b/dh/coreSubProjects/core/src/main/java/com/seibel/distanthorizons/core/wrapperInterfaces/world/IClientLevelWrapper.java
+index 4dad43674..ccb16450e 100644
+--- a/dh/coreSubProjects/core/src/main/java/com/seibel/distanthorizons/core/wrapperInterfaces/world/IClientLevelWrapper.java
++++ b/dh/coreSubProjects/core/src/main/java/com/seibel/distanthorizons/core/wrapperInterfaces/world/IClientLevelWrapper.java
+@@ -36,10 +36,7 @@ public interface IClientLevelWrapper extends ILevelWrapper
+ 	@Nullable
+ 	IServerLevelWrapper tryGetServerSideWrapper();
+ 	
+-	default boolean hasTransientTerrain() { return false; }
+-	default void fillTransientTerrain(FullDataSourceV2 source) {}
+-	default void appendTransientTerrain(long pos, boolean[] captured,
+-		com.seibel.distanthorizons.core.dataObjects.render.bufferBuilding.LodQuadBuilder builder) {}
++	default boolean hasBlockPreviews() { return false; }
+ 
+ 	default int getBlockColor(DhBlockPos pos, IBiomeWrapper biome, FullDataSourceV2 fullDataSource, IBlockStateWrapper blockState) 
+ 	{ return this.getBlockColor(pos, biome, fullDataSource, blockState, true); }
+diff --git a/dh/coreSubProjects/core/src/main/java/com/seibel/distanthorizons/core/wrapperInterfaces/worldGeneration/IRoughGenerator.java b/dh/coreSubProjects/core/src/main/java/com/seibel/distanthorizons/core/wrapperInterfaces/worldGeneration/IRoughGenerator.java
+index e25a3f56a..26b5fc13b 100644
+--- a/dh/coreSubProjects/core/src/main/java/com/seibel/distanthorizons/core/wrapperInterfaces/worldGeneration/IRoughGenerator.java
++++ b/dh/coreSubProjects/core/src/main/java/com/seibel/distanthorizons/core/wrapperInterfaces/worldGeneration/IRoughGenerator.java
+@@ -26,6 +26,8 @@ import java.util.function.Consumer;
+ 
+ public interface IRoughGenerator extends AutoCloseable
+ {
++	default boolean supportsPersistedBlockPreviews() { return false; }
++
+ 	void generateSurface(
+ 		int chunkPosMinX, int chunkPosMinZ,
+ 		int posX, int posZ, byte detailLevel,
+diff --git a/dh/coreSubProjects/core/src/main/java/com/seibel/distanthorizons/core/util/LodProfile.java b/dh/coreSubProjects/core/src/main/java/com/seibel/distanthorizons/core/util/LodProfile.java
+new file mode 100644
+index 000000000..9b0793783
+--- /dev/null
++++ b/dh/coreSubProjects/core/src/main/java/com/seibel/distanthorizons/core/util/LodProfile.java
+@@ -0,0 +1,58 @@
++package com.seibel.distanthorizons.core.util;
++
++import com.seibel.distanthorizons.core.logging.DhLogger;
++import com.seibel.distanthorizons.core.logging.DhLoggerBuilder;
++import java.util.concurrent.ConcurrentHashMap;
++import com.seibel.distanthorizons.core.util.threading.PriorityTaskPicker;
++import com.seibel.distanthorizons.core.util.threading.ThreadPoolUtil;
++
++/** Opt-in section lifecycle events for offline profiling. */
++public final class LodProfile
++{
++	public static final boolean ENABLED = Boolean.getBoolean("rwg.lodProfile");
++	private static final DhLogger LOGGER = new DhLoggerBuilder().build();
++	private static final ConcurrentHashMap<Integer, Integer> BUFFER_BYTES = new ConcurrentHashMap<>();
++	private static long liveBytes;
++	private static long nextSampleNs;
++
++	public static void sampleExecutors(int retrievalWaiting)
++	{
++		long now = System.nanoTime();
++		if (now < nextSampleNs) return;
++		nextSampleNs = now + 250_000_000L;
++		event("retrieval-waiting", 0, retrievalWaiting);
++		sampleExecutor("generation", ThreadPoolUtil.getWorldGenExecutor());
++		sampleExecutor("loader", ThreadPoolUtil.getRenderLoadingExecutor());
++		sampleExecutor("file", ThreadPoolUtil.getFileHandlerExecutor());
++	}
++
++	private static void sampleExecutor(String name, PriorityTaskPicker.Executor executor)
++	{
++		if (executor == null) return;
++		event("executor-" + name + "-queue", 0, executor.getQueueSize());
++		event("executor-" + name + "-running", 0, executor.getRunningTaskCount());
++		event("executor-" + name + "-completed", 0, executor.getCompletedTaskCount());
++		event("executor-" + name + "-can-run", 0, executor.canRun() ? 1 : 0);
++		event("executor-" + name + "-budget", 0, executor.getPoolSize());
++	}
++
++	private LodProfile() {}
++
++	public static void section(String stage, long pos)
++	{
++		if (ENABLED) event(stage, pos, 0);
++	}
++
++	public static void event(String stage, long pos, long value)
++	{
++		if (ENABLED)
++			LOGGER.info("[DH-PROFILE] stage=" + stage + " ns=" + System.nanoTime() + " pos=" + pos + " value=" + value);
++	}
++
++	public static synchronized void bufferSize(int id, int bytes)
++	{
++		Integer old = bytes == 0 ? BUFFER_BYTES.remove(id) : BUFFER_BYTES.put(id, bytes);
++		liveBytes += bytes - (old == null ? 0 : old);
++		event("gpu-bytes", 0, liveBytes);
++	}
++}
+diff --git a/dh/coreSubProjects/core/src/test/java/com/seibel/distanthorizons/core/dataObjects/render/bufferBuilding/PackedSideCullTest.java b/dh/coreSubProjects/core/src/test/java/com/seibel/distanthorizons/core/dataObjects/render/bufferBuilding/PackedSideCullTest.java
+new file mode 100644
+index 000000000..401f9030d
+--- /dev/null
++++ b/dh/coreSubProjects/core/src/test/java/com/seibel/distanthorizons/core/dataObjects/render/bufferBuilding/PackedSideCullTest.java
+@@ -0,0 +1,66 @@
++package com.seibel.distanthorizons.core.dataObjects.render.bufferBuilding;
++
++import java.util.Random;
++
++import com.seibel.distanthorizons.core.dataObjects.render.columnViews.ColumnRenderView;
++import com.seibel.distanthorizons.core.util.RenderDataPointUtil;
++import it.unimi.dsi.fastutil.longs.LongArrayList;
++import org.junit.Test;
++
++import static org.junit.Assert.assertEquals;
++import static org.junit.Assert.assertFalse;
++import static org.junit.Assert.assertTrue;
++
++public class PackedSideCullTest
++{
++	@Test
++	public void recognizesExactlyCoveredOpaqueIntervals()
++	{
++		LongArrayList data = new LongArrayList(new long[] { opaque(32, 96), opaque(0, 32) });
++		try (ColumnRenderView view = view(data))
++		{
++			assertTrue(ColumnBox.isFullyCovered(view, 0, 96));
++			assertTrue(ColumnBox.isFullyCovered(view, 16, 80));
++			assertTrue(ColumnBox.isFullyCovered(view, 31, 33));
++			assertFalse(ColumnBox.isFullyCovered(view, 0, 97));
++		}
++	}
++
++	@Test
++	public void matchesBlockwiseOpaqueCoverageOnOrderedRuns()
++	{
++		Random random = new Random(5531);
++		for (int trial = 0; trial < 400; trial++)
++		{
++			LongArrayList data = new LongArrayList();
++			boolean[] opaque = new boolean[192];
++			int top = 192;
++			while (top > 0)
++			{
++				int bottom = Math.max(0, top - 1 - random.nextInt(20));
++				boolean solid = random.nextInt(5) != 0;
++				data.add(RenderDataPointUtil.createDataPoint(top, bottom, solid ? 0xFF112233 : 0x77112233, 15, 0, 1));
++				for (int y = bottom; y < top; y++) opaque[y] = solid;
++				top = bottom - random.nextInt(3);
++			}
++			try (ColumnRenderView view = view(data))
++			{
++				int bottom = random.nextInt(opaque.length);
++				int upper = Math.min(opaque.length, bottom + 1 + random.nextInt(96));
++				boolean expected = true;
++				for (int y = bottom; y < upper; y++) expected &= opaque[y];
++				assertEquals(expected, ColumnBox.isFullyCovered(view, bottom, upper));
++			}
++		}
++	}
++
++	private static long opaque(int bottom, int top)
++	{
++		return RenderDataPointUtil.createDataPoint(top, bottom, 0xFF112233, 15, 0, 1);
++	}
++
++	private static ColumnRenderView view(LongArrayList data)
++	{
++		return ColumnRenderView.getPooled(data, new LongArrayList(new long[] { 0 }), data.size(), 0, 0, data.size());
++	}
++}
+diff --git a/dh/coreSubProjects/core/src/test/java/tests/DetachedPreviewMergeTest.java b/dh/coreSubProjects/core/src/test/java/tests/DetachedPreviewMergeTest.java
+new file mode 100644
+index 000000000..d68ea4d06
+--- /dev/null
++++ b/dh/coreSubProjects/core/src/test/java/tests/DetachedPreviewMergeTest.java
+@@ -0,0 +1,75 @@
++package tests;
++
++import com.seibel.distanthorizons.api.enums.config.EDhApiWorldCompressionMode;
++import com.seibel.distanthorizons.api.enums.worldGeneration.EDhApiWorldGenerationStep;
++import com.seibel.distanthorizons.core.dataObjects.fullData.sources.FullDataSourceV2;
++import com.seibel.distanthorizons.core.pos.DhSectionPos;
++import com.seibel.distanthorizons.core.util.FullDataPointUtil;
++import it.unimi.dsi.fastutil.longs.LongArrayList;
++import org.junit.Test;
++import testItems.wrappers.TestBiomeWrapper;
++import testItems.wrappers.TestBlockStateWrapper;
++
++import static org.junit.Assert.assertEquals;
++import static org.junit.Assert.assertFalse;
++import static org.junit.Assert.assertTrue;
++
++public class DetachedPreviewMergeTest
++{
++	@Test
++	public void captureWinsInEitherWriteOrderAndPropagatesToParent() throws Exception
++	{
++		long pos = DhSectionPos.encode(DhSectionPos.SECTION_BLOCK_DETAIL_LEVEL, 0, 0);
++		try (FullDataSourceV2 preview = FullDataSourceV2.createEmpty(pos);
++			FullDataSourceV2 capture = FullDataSourceV2.createEmpty(pos);
++			FullDataSourceV2 merged = FullDataSourceV2.createEmpty(pos);
++			FullDataSourceV2 parent = FullDataSourceV2.createEmpty(DhSectionPos.getParentPos(pos)))
++		{
++			fillFourColumns(preview, EDhApiWorldGenerationStep.SURFACE, 12);
++			fillFourColumns(capture, EDhApiWorldGenerationStep.LIGHT, 20);
++
++			assertTrue(merged.updateFromDataSource(preview));
++			assertTrue(parent.updateFromDataSource(merged));
++			assertEquals(EDhApiWorldGenerationStep.SURFACE.value, parent.columnGenerationSteps.getByte(0));
++
++			assertTrue(merged.updateFromDataSource(capture));
++			assertFalse(merged.updateFromDataSource(preview));
++			assertEquals(EDhApiWorldGenerationStep.LIGHT.value, merged.columnGenerationSteps.getByte(0));
++			assertEquals(20, FullDataPointUtil.getHeight(merged.getColumnAtRelPos(0, 0).getLong(0)));
++
++			assertTrue(parent.updateFromDataSource(merged));
++			assertEquals(EDhApiWorldGenerationStep.LIGHT.value, parent.columnGenerationSteps.getByte(0));
++			assertEquals(20, FullDataPointUtil.getHeight(parent.getColumnAtRelPos(0, 0).getLong(0)));
++		}
++	}
++
++	@Test
++	public void matchingGeometryStillPromotesCaptureAuthority() throws Exception
++	{
++		long pos = DhSectionPos.encode(DhSectionPos.SECTION_BLOCK_DETAIL_LEVEL, 0, 0);
++		try (FullDataSourceV2 preview = FullDataSourceV2.createEmpty(pos);
++			FullDataSourceV2 capture = FullDataSourceV2.createEmpty(pos);
++			FullDataSourceV2 parent = FullDataSourceV2.createEmpty(DhSectionPos.getParentPos(pos)))
++		{
++			fillFourColumns(preview, EDhApiWorldGenerationStep.SURFACE, 12);
++			fillFourColumns(capture, EDhApiWorldGenerationStep.LIGHT, 12);
++			assertTrue(parent.updateFromDataSource(preview));
++			assertTrue(preview.updateFromDataSource(capture));
++			assertTrue(parent.updateFromDataSource(preview));
++			assertEquals(EDhApiWorldGenerationStep.LIGHT.value, parent.columnGenerationSteps.getByte(0));
++		}
++	}
++
++	private static void fillFourColumns(FullDataSourceV2 source, EDhApiWorldGenerationStep step, int height) throws Exception
++	{
++		int id = source.mapping.addIfNotPresentAndGetId(new TestBiomeWrapper("test"), new TestBlockStateWrapper("stone"));
++		for (int x = 0; x < 2; x++)
++		{
++			for (int z = 0; z < 2; z++)
++			{
++				source.setSingleColumn(new LongArrayList(new long[] { FullDataPointUtil.encode(id, height, 0, (byte) 0, (byte) 15) }),
++					x, z, step, EDhApiWorldCompressionMode.MERGE_SAME_BLOCKS);
++			}
++		}
++	}
++}

@@ -1,0 +1,513 @@
+diff --git a/src/main/java/com/cardinalstar/cubicchunks/api/CCAPI.java b/src/main/java/com/cardinalstar/cubicchunks/api/CCAPI.java
+index d029db9..04fc5ee 100644
+--- a/src/main/java/com/cardinalstar/cubicchunks/api/CCAPI.java
++++ b/src/main/java/com/cardinalstar/cubicchunks/api/CCAPI.java
+@@ -18,6 +18,7 @@ import com.cardinalstar.cubicchunks.world.column.EmptyEBS;
+ import com.cardinalstar.cubicchunks.world.cube.Cube;
+ import com.cardinalstar.cubicchunks.api.world.ColumnIntervalManifest;
+ import com.cardinalstar.cubicchunks.api.world.LodColumnSnapshot;
++import com.cardinalstar.cubicchunks.api.world.LodSource;
+ import com.cardinalstar.cubicchunks.api.world.StableColumnSnapshot;
+ import com.cardinalstar.cubicchunks.api.worldgen.ISpeculativeColumnGenerator;
+ import com.cardinalstar.cubicchunks.api.worldgen.SpeculativeColumnRequest;
+@@ -38,6 +39,13 @@ public final class CCAPI {
+         return cube.getStorage();
+     }
+ 
++    /** Returns the LOD source for a server-side cubic world, or null when unavailable. */
++    @Nullable
++    public static LodSource getLodSource(World world) {
++        return !world.isRemote && world.getChunkProvider() instanceof CubeProviderServer provider
++            ? provider.getLodSource() : null;
++    }
++
+     /// Gets a loaded cube. Does not load or generate the cube. Will return null if the cube is not loaded.
+     @Nullable
+     public static ICube getLoadedCube(World world, int cubeX, int cubeY, int cubeZ) {
+@@ -127,17 +135,10 @@ public final class CCAPI {
+             new SpeculativeColumnRequest(columnX, columnZ, minimumBlockY, maximumBlockY, detail));
+     }
+ 
+-    public static com.cardinalstar.cubicchunks.api.worldgen.ISpeculativeSurfaceGenerator getSpeculativeSurfaceGenerator(
+-        World world) {
+-        if (!(world instanceof ICubicWorld cubicWorld)
+-            || !(cubicWorld.getCubeCache() instanceof CubeProviderServer provider)) return null;
+-        return provider.getWorldGenerator() instanceof
+-            com.cardinalstar.cubicchunks.api.worldgen.ISpeculativeSurfaceGenerator generator ? generator : null;
+-    }
+-
++    /** Checks whether the active generator supports detached column previews. */
+     public static boolean hasSpeculativeColumnGenerator(World world) {
+-        CubeProviderServer provider = (CubeProviderServer) ((ICubicWorld) world).getCubeCache();
+-        return provider.getWorldGenerator() instanceof ISpeculativeColumnGenerator;
++        return world.getChunkProvider() instanceof CubeProviderServer provider
++            && provider.getWorldGenerator() instanceof ISpeculativeColumnGenerator;
+     }
+ 
+     /** Cheap capability query which does not evaluate terrain. */
+diff --git a/src/main/java/com/cardinalstar/cubicchunks/api/world/ChunkPreview.java b/src/main/java/com/cardinalstar/cubicchunks/api/world/ChunkPreview.java
+new file mode 100644
+index 0000000..da0dbb0
+--- /dev/null
++++ b/src/main/java/com/cardinalstar/cubicchunks/api/world/ChunkPreview.java
+@@ -0,0 +1,135 @@
++package com.cardinalstar.cubicchunks.api.world;
++
++import java.util.ArrayList;
++import java.util.List;
++
++import net.minecraft.block.Block;
++import net.minecraft.init.Blocks;
++import net.minecraft.world.biome.BiomeGenBase;
++
++import com.cardinalstar.cubicchunks.api.world.LodColumnSnapshot.Run;
++import com.cardinalstar.cubicchunks.api.worldgen.DecorationDetail;
++
++/** Immutable terrain and sparse edits for a requested chunk footprint. */
++@com.github.bsideup.jabel.Desugar
++public record ChunkPreview<T extends ChunkPreview.TerrainColumns, D extends ChunkPreview.DecorationOverlay>(
++    T terrain, D decorations, DecorationDetail achievedDetail) {
++
++    public interface TerrainColumns {
++
++        BiomeGenBase biomeAt(int x, int z);
++        /** Ascending, disjoint runs. Gaps represent air. */
++        Run[] runsAt(int x, int z);
++
++        default void visitRuns(int x, int z, RunVisitor visitor) {
++            for (Run run : runsAt(x, z)) {
++                visitor.visit(run.getMinimumY(), run.getMaximumY(), run.getBlock(), run.getMetadata());
++            }
++        }
++    }
++
++    public interface DecorationOverlay {
++
++        /** Overrides ordered by increasing world Y, with at most one override per Y. */
++        List<BlockOverride> overridesAt(int x, int z);
++    }
++
++    @com.github.bsideup.jabel.Desugar
++    public record BlockOverride(int y, Block block, int metadata) {}
++
++    @FunctionalInterface
++    public interface RunVisitor {
++        void visit(int minY, int maxY, Block block, int metadata);
++    }
++
++    /** Visits disjoint material runs in ascending Y. Missing positions are air. */
++    public void visitRuns(int x, int z, RunVisitor visitor) {
++        List<BlockOverride> overrides = decorations.overridesAt(x, z);
++        if (overrides.isEmpty()) {
++            terrain.visitRuns(x, z, visitor);
++            return;
++        }
++        var merged = new OverrideVisitor(overrides, visitor);
++        terrain.visitRuns(x, z, merged);
++        merged.finish();
++    }
++
++    private static final class OverrideVisitor implements RunVisitor {
++
++        private final List<BlockOverride> overrides;
++        private final RunVisitor output;
++        private int index;
++
++        OverrideVisitor(List<BlockOverride> overrides, RunVisitor output) {
++            this.overrides = overrides;
++            this.output = output;
++        }
++
++        @Override
++        public void visit(int minY, int maxY, Block block, int metadata) {
++            long cursor = minY;
++            while (index < overrides.size() && overrides.get(index).y() <= maxY) {
++                BlockOverride edit = overrides.get(index++);
++                if (cursor < edit.y()) output.visit((int) cursor, edit.y() - 1, block, metadata);
++                output.visit(edit.y(), edit.y(), edit.block(), edit.metadata());
++                cursor = Math.max(cursor, (long) edit.y() + 1);
++            }
++            if (cursor <= maxY) output.visit((int) cursor, maxY, block, metadata);
++        }
++
++        void finish() {
++            while (index < overrides.size()) {
++                BlockOverride edit = overrides.get(index++);
++                output.visit(edit.y(), edit.y(), edit.block(), edit.metadata());
++            }
++        }
++    }
++
++    /** Visits exposed opaque faces. The caller supplies real neighboring preview columns. */
++    public void visitOpaqueFaces(int minY, int maxY, PreviewFaceMask.Columns halo,
++        PreviewFaceMask scratch, PreviewFaceMask.FaceVisitor visitor) {
++        scratch.visit(minY, maxY, this::visitRuns, halo, visitor);
++    }
++
++    /** Materializes runs only for columns that have edits. Explicit air edits replace terrain. */
++    public Run[] combinedRunsAt(int x, int z) {
++        Run[] base = terrain.runsAt(x, z);
++        List<BlockOverride> overrides = decorations.overridesAt(x, z);
++        if (overrides.isEmpty()) return base;
++
++        List<Run> combined = new ArrayList<>(base.length + overrides.size() * 2);
++        int edit = 0;
++        for (Run run : base) {
++            int cursor = run.getMinimumY();
++            while (edit < overrides.size() && overrides.get(edit).y() <= run.getMaximumY()) {
++                BlockOverride block = overrides.get(edit++);
++                if (block.y() >= cursor) {
++                    append(combined, cursor, block.y() - 1, run.getBlock(), run.getMetadata());
++                    cursor = block.y() + 1;
++                }
++                append(combined, block.y(), block.y(), block.block(), block.metadata());
++            }
++            append(combined, cursor, run.getMaximumY(), run.getBlock(), run.getMetadata());
++        }
++        while (edit < overrides.size()) {
++            BlockOverride block = overrides.get(edit++);
++            append(combined, block.y(), block.y(), block.block(), block.metadata());
++        }
++        return combined.toArray(new Run[0]);
++    }
++
++    private static void append(List<Run> runs, int start, int end, Block block, int metadata) {
++        if (start > end) return;
++        if (!runs.isEmpty()) {
++            int previousIndex = runs.size() - 1;
++            Run previous = runs.get(previousIndex);
++            if (previous.getMaximumY() + 1 < start) {
++                runs.add(new Run(previous.getMaximumY() + 1, start - 1, Blocks.air, 0));
++            } else if (previous.getBlock() == block && previous.getMetadata() == metadata) {
++                runs.set(previousIndex, new Run(previous.getMinimumY(), end, block, metadata));
++                return;
++            }
++        }
++        runs.add(new Run(start, end, block, metadata));
++    }
++}
+diff --git a/src/main/java/com/cardinalstar/cubicchunks/api/world/LodSource.java b/src/main/java/com/cardinalstar/cubicchunks/api/world/LodSource.java
+new file mode 100644
+index 0000000..7749e97
+--- /dev/null
++++ b/src/main/java/com/cardinalstar/cubicchunks/api/world/LodSource.java
+@@ -0,0 +1,70 @@
++package com.cardinalstar.cubicchunks.api.world;
++
++import java.util.Collections;
++
++import net.minecraft.world.biome.BiomeGenBase;
++
++import org.jetbrains.annotations.Nullable;
++
++import com.cardinalstar.cubicchunks.api.worldgen.ChunkPreviewRequest;
++import com.cardinalstar.cubicchunks.api.worldgen.DecorationDetail;
++import com.cardinalstar.cubicchunks.api.worldgen.IChunkPreviewGenerator;
++import com.cardinalstar.cubicchunks.api.worldgen.ISpeculativeColumnGenerator;
++import com.cardinalstar.cubicchunks.api.worldgen.SpeculativeColumnRequest;
++import com.cardinalstar.cubicchunks.server.CubeProviderServer;
++
++/** LOD data for one cubic world. Preview operations never load or generate live cubes. */
++public final class LodSource {
++
++    private final CubeProviderServer provider;
++    private final ISpeculativeColumnGenerator columns;
++
++    public LodSource(CubeProviderServer provider) {
++        this.provider = provider;
++        var generator = provider.getWorldGenerator();
++        this.columns = generator instanceof ISpeculativeColumnGenerator preview ? preview : null;
++    }
++
++    public boolean supportsPreview() {
++        return columns != null;
++    }
++
++    /** Server-thread-only readiness check and immutable copy of loaded data. */
++    @Nullable
++    public StableColumnSnapshot captureLoadedColumn(int chunkX, int chunkZ, int minCubeY, int maxCubeY) {
++        return provider.snapshotStableColumn(chunkX, chunkZ, minCubeY, maxCubeY);
++    }
++
++    /** Describes the cube interval without materializing it. */
++    public ColumnIntervalManifest describeColumnIntervals(int chunkX, int chunkZ, int minCubeY, int maxCubeY) {
++        return provider.describeColumnIntervals(chunkX, chunkZ, minCubeY, maxCubeY);
++    }
++
++    /** Worker-safe preview, or null when the generator does not support column previews. */
++    @Nullable
++    public LodColumnSnapshot previewChunkColumns(int chunkX, int chunkZ, int minY, int maxY,
++        DecorationDetail detail) {
++        return columns == null ? null
++            : columns.generateSpeculativeColumn(new SpeculativeColumnRequest(chunkX, chunkZ, minY, maxY, detail));
++    }
++
++    /** Worker-safe preview. Older generators fall back to their full terrain snapshot. */
++    @Nullable
++    public ChunkPreview<?, ?> previewChunk(ChunkPreviewRequest request) {
++        if (columns instanceof IChunkPreviewGenerator preview) return preview.previewChunk(request);
++        LodColumnSnapshot snapshot = previewChunkColumns(request.chunkX(), request.chunkZ(), request.minY(),
++            request.maxY(), request.detail());
++        if (snapshot == null) return null;
++        return new ChunkPreview<>(new ChunkPreview.TerrainColumns() {
++            @Override
++            public BiomeGenBase biomeAt(int x, int z) {
++                return snapshot.getBiome(x, z);
++            }
++
++            @Override
++            public LodColumnSnapshot.Run[] runsAt(int x, int z) {
++                return snapshot.getColumn(x, z).getRuns();
++            }
++        }, (x, z) -> Collections.emptyList(), DecorationDetail.TERRAIN);
++    }
++}
+diff --git a/src/main/java/com/cardinalstar/cubicchunks/api/worldgen/ChunkPreviewRequest.java b/src/main/java/com/cardinalstar/cubicchunks/api/worldgen/ChunkPreviewRequest.java
+new file mode 100644
+index 0000000..40d759f
+--- /dev/null
++++ b/src/main/java/com/cardinalstar/cubicchunks/api/worldgen/ChunkPreviewRequest.java
+@@ -0,0 +1,12 @@
++package com.cardinalstar.cubicchunks.api.worldgen;
++
++/** A chunk-local footprint with exclusive X/Z upper bounds and inclusive world Y bounds. */
++@com.github.bsideup.jabel.Desugar
++public record ChunkPreviewRequest(int chunkX, int chunkZ, int minY, int maxY,
++    int minX, int maxX, int minZ, int maxZ, int step, DecorationDetail detail) {
++
++    public ChunkPreviewRequest {
++        if (minY > maxY || minX < 0 || minX >= maxX || maxX > 16 || minZ < 0 || minZ >= maxZ || maxZ > 16
++            || step <= 0 || detail == null) throw new IllegalArgumentException("Invalid chunk preview request");
++    }
++}
+diff --git a/src/main/java/com/cardinalstar/cubicchunks/api/worldgen/IChunkPreviewGenerator.java b/src/main/java/com/cardinalstar/cubicchunks/api/worldgen/IChunkPreviewGenerator.java
+new file mode 100644
+index 0000000..5fe87ba
+--- /dev/null
++++ b/src/main/java/com/cardinalstar/cubicchunks/api/worldgen/IChunkPreviewGenerator.java
+@@ -0,0 +1,9 @@
++package com.cardinalstar.cubicchunks.api.worldgen;
++
++import com.cardinalstar.cubicchunks.api.world.ChunkPreview;
++
++/** Optional detached generation of run-backed or dense terrain with decoration. */
++public interface IChunkPreviewGenerator extends ISpeculativeColumnGenerator {
++
++    ChunkPreview<?, ?> previewChunk(ChunkPreviewRequest request);
++}
+diff --git a/src/main/java/com/cardinalstar/cubicchunks/api/worldgen/ISpeculativeSurfaceGenerator.java b/src/main/java/com/cardinalstar/cubicchunks/api/worldgen/ISpeculativeSurfaceGenerator.java
+deleted file mode 100644
+index 4c34075..0000000
+--- a/src/main/java/com/cardinalstar/cubicchunks/api/worldgen/ISpeculativeSurfaceGenerator.java
++++ /dev/null
+@@ -1,12 +0,0 @@
+-package com.cardinalstar.cubicchunks.api.worldgen;
+-
+-import net.minecraft.block.Block;
+-import net.minecraft.world.biome.BiomeGenBase;
+-
+-/** Thread-safe surface sampling without loading or generating cubes. */
+-public interface ISpeculativeSurfaceGenerator extends ISpeculativeColumnGenerator {
+-    @com.github.bsideup.jabel.Desugar
+-    record Surface(double height, int seaLevel, Block block, int metadata, BiomeGenBase biome) {}
+-
+-    Surface sampleSpeculativeSurface(int blockX, int blockZ);
+-}
+diff --git a/src/main/java/com/cardinalstar/cubicchunks/server/CubeProviderServer.java b/src/main/java/com/cardinalstar/cubicchunks/server/CubeProviderServer.java
+index a2e33a3..74c4279 100644
+--- a/src/main/java/com/cardinalstar/cubicchunks/server/CubeProviderServer.java
++++ b/src/main/java/com/cardinalstar/cubicchunks/server/CubeProviderServer.java
+@@ -55,6 +55,7 @@ import com.cardinalstar.cubicchunks.api.worldgen.ISpeculativeCubeGenerator;
+ import com.cardinalstar.cubicchunks.api.worldgen.IColumnIntervalGenerator;
+ import com.cardinalstar.cubicchunks.api.world.ColumnIntervalManifest;
+ import com.cardinalstar.cubicchunks.api.world.LodColumnSnapshot;
++import com.cardinalstar.cubicchunks.api.world.LodSource;
+ import com.cardinalstar.cubicchunks.api.world.StableColumnSnapshot;
+ import com.cardinalstar.cubicchunks.api.LoadedColumnSnapshot;
+ import com.cardinalstar.cubicchunks.api.CCAPI;
+@@ -112,6 +113,7 @@ public class CubeProviderServer extends ChunkProviderServer
+     // @Nonnull private final CubePrimer cubePrimer;
+     @Nonnull
+     private final IWorldGenerator worldGenerator;
++    private final LodSource lodSource;
+     @Nonnull
+     private final Profiler profiler;
+ 
+@@ -123,6 +125,10 @@ public class CubeProviderServer extends ChunkProviderServer
+     private int loadedColumns, loadedCubes;
+     private long lastTickEnd = 0, loadTimeAccumulator;
+ 
++    public LodSource getLodSource() {
++        return lodSource;
++    }
++
+     public IWorldGenerator getWorldGenerator() {
+         return worldGenerator;
+     }
+@@ -139,6 +145,7 @@ public class CubeProviderServer extends ChunkProviderServer
+         super(worldServer, chunkLoader, chunkGenerator);
+ 
+         this.worldGenerator = worldGenerator;
++        this.lodSource = new LodSource(this);
+         this.worldServer = worldServer;
+         this.profiler = worldServer.theProfiler;
+         try {
+diff --git a/src/main/java/com/cardinalstar/cubicchunks/api/world/PreviewFaceMask.java b/src/main/java/com/cardinalstar/cubicchunks/api/world/PreviewFaceMask.java
+new file mode 100644
+index 0000000..df6ea24
+--- /dev/null
++++ b/src/main/java/com/cardinalstar/cubicchunks/api/world/PreviewFaceMask.java
+@@ -0,0 +1,153 @@
++package com.cardinalstar.cubicchunks.api.world;
++
++import java.util.Arrays;
++import java.util.Objects;
++
++import net.minecraft.block.Block;
++import net.minecraft.init.Blocks;
++
++/** Reusable, worker-confined scratch for meshing a detached, base-detail 16×16 preview. */
++public final class PreviewFaceMask {
++
++    private static final int SIZE = 16;
++    private static final int STRIDE = SIZE + 2;
++    private final long[] masks = new long[STRIDE * STRIDE];
++    private final long[] exposed = new long[Direction.values().length];
++    private final int[] runStart = new int[masks.length];
++    private final int[] runEnd = new int[masks.length];
++    private long[] runMasks = new long[SIZE * SIZE];
++    private Block[] runBlocks = new Block[SIZE * SIZE];
++    private int[] runMetadata = new int[SIZE * SIZE];
++    private int runCount;
++
++    public enum Direction {
++        WEST, EAST, DOWN, UP, NORTH, SOUTH
++    }
++
++    @FunctionalInterface
++    public interface Columns {
++        /** Visit disjoint runs in the requested column, including the vertical halo. */
++        void visit(int x, int z, ChunkPreview.RunVisitor visitor);
++    }
++
++    @FunctionalInterface
++    public interface FaceVisitor {
++        /** Inclusive block Y span. Top and bottom faces have a span of one block. */
++        void visit(Direction direction, int x, int z, int minY, int maxY, Block block, int metadata);
++    }
++
++    /**
++     * Visits one band of up to 62 block levels with one halo level on either side.
++     * Horizontal halo coordinates are -1 or 16. Air and non-opaque blocks do not occlude.
++     * The preview and halo must cover the band and its halo at base detail.
++     */
++    public void visit(int minY, int maxY, Columns center, Columns halo, FaceVisitor visitor) {
++        Objects.requireNonNull(halo);
++        long height = (long) maxY - minY + 1;
++        if (height < 1 || height > 62 || minY == Integer.MIN_VALUE || maxY == Integer.MAX_VALUE) {
++            throw new IllegalArgumentException("Expected 1–62 levels with room for a vertical halo");
++        }
++
++        int origin = minY - 1;
++        long interior = lowBits((int) height) << 1;
++        runCount = 0;
++        var collector = new ColumnCollector(origin, maxY + 1, interior);
++        for (int x = -1; x <= SIZE; x++) {
++            for (int z = -1; z <= SIZE; z++) {
++                int slot = index(x, z);
++                masks[slot] = 0;
++                boolean outsideX = x == -1 || x == SIZE;
++                boolean outsideZ = z == -1 || z == SIZE;
++                if (outsideX && outsideZ) continue;
++                collector.slot = slot;
++                collector.collectMaterials = !outsideX && !outsideZ;
++                runStart[slot] = runCount;
++                (collector.collectMaterials ? center : halo).visit(x, z, collector);
++                runEnd[slot] = runCount;
++            }
++        }
++
++        for (int x = 0; x < SIZE; x++) {
++            for (int z = 0; z < SIZE; z++) {
++                int slot = index(x, z);
++                long own = masks[slot];
++                long solid = own & interior;
++                if (solid == 0) continue;
++                exposed[0] = solid & ~masks[slot - STRIDE];
++                exposed[1] = solid & ~masks[slot + STRIDE];
++                exposed[2] = solid & ~(own << 1);
++                exposed[3] = solid & ~(own >>> 1);
++                exposed[4] = solid & ~masks[slot - 1];
++                exposed[5] = solid & ~masks[slot + 1];
++                if ((exposed[0] | exposed[1] | exposed[2] | exposed[3] | exposed[4] | exposed[5]) == 0) continue;
++
++                for (int run = runStart[slot]; run < runEnd[slot]; run++) {
++                    for (int face = 0; face < DIRECTIONS.length; face++) {
++                        long visible = exposed[face] & runMasks[run];
++                        while (visible != 0) {
++                            int first = Long.numberOfTrailingZeros(visible);
++                            int length = face == 2 || face == 3 ? 1
++                                : Long.numberOfTrailingZeros(~(visible >>> first));
++                            visitor.visit(DIRECTIONS[face], x, z, origin + first,
++                                origin + first + length - 1, runBlocks[run], runMetadata[run]);
++                            visible &= ~(lowBits(length) << first);
++                        }
++                    }
++                }
++            }
++        }
++    }
++
++    private final class ColumnCollector implements ChunkPreview.RunVisitor {
++        private final int origin;
++        private final int limit;
++        private final long interior;
++        private int slot;
++        private boolean collectMaterials;
++
++        ColumnCollector(int origin, int limit, long interior) {
++            this.origin = origin;
++            this.limit = limit;
++            this.interior = interior;
++        }
++
++        @Override
++        public void visit(int lo, int hi, Block block, int metadata) {
++            if (!opaque(block)) return;
++            long occupancy = bits(lo, hi, origin, limit);
++            masks[slot] |= occupancy;
++            long visibleCandidates = occupancy & interior;
++            if (!collectMaterials || visibleCandidates == 0) return;
++            if (runCount == runMasks.length) {
++                int size = runCount * 2;
++                runMasks = Arrays.copyOf(runMasks, size);
++                runBlocks = Arrays.copyOf(runBlocks, size);
++                runMetadata = Arrays.copyOf(runMetadata, size);
++            }
++            runMasks[runCount] = visibleCandidates;
++            runBlocks[runCount] = block;
++            runMetadata[runCount] = metadata;
++            runCount++;
++        }
++    }
++
++    private static final Direction[] DIRECTIONS = Direction.values();
++
++    private static boolean opaque(Block block) {
++        return block != Blocks.air && block.isOpaqueCube();
++    }
++
++    private static int index(int x, int z) {
++        return (x + 1) * STRIDE + z + 1;
++    }
++
++    private static long bits(int lo, int hi, int origin, int limit) {
++        int start = Math.max(lo, origin);
++        int end = Math.min(hi, limit);
++        return start > end ? 0 : lowBits(end - start + 1) << (start - origin);
++    }
++
++    private static long lowBits(int count) {
++        return count == 64 ? -1L : (1L << count) - 1;
++    }
++}

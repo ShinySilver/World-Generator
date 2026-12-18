@@ -1,0 +1,9 @@
+{
+  "required": true,
+  "minVersion": "0.8",
+  "package": "com.irythill.rwg3.mixin",
+  "refmap": "mixins.rwg3.refmap.json",
+  "compatibilityLevel": "JAVA_8",
+  "mixins": ["DetachedFeatureStorageMixin"],
+  "client": ["VerticalFlightMixin", "NaturesCompassGuiMixin", "NaturesCompassEntryMixin", "NaturesCompassSortMixin"]
+}

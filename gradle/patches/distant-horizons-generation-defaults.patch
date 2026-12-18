@@ -1,0 +1,21 @@
+diff --git a/dh/coreSubProjects/core/src/main/java/com/seibel/distanthorizons/core/config/Config.java b/dh/coreSubProjects/core/src/main/java/com/seibel/distanthorizons/core/config/Config.java
+--- a/dh/coreSubProjects/core/src/main/java/com/seibel/distanthorizons/core/config/Config.java
++++ b/dh/coreSubProjects/core/src/main/java/com/seibel/distanthorizons/core/config/Config.java
+@@ -1502,7 +1502,7 @@
+ 			public static ConfigUISpacer genLimitingSpacer = new ConfigUISpacer.Builder().build();
+ 			
+ 			public static final ConfigEntry<Boolean> limitIfServerUnhealthy = new ConfigEntry.Builder<Boolean>()
+-				.set(true)
++				.set(false)
+ 				.comment(""
+ 					+ "If the Minecraft server thread is taking too long \n"
+ 					+ "Distant Horizons will pause world gen to reduce server stuttering/lag. \n"
+@@ -1510,7 +1510,7 @@
+ 				.build();
+ 			
+ 			public static final ConfigEntry<Boolean> pauseIfMovingQuickly = new ConfigEntry.Builder<Boolean>()
+-				.set(true)
++				.set(false)
+ 				.comment(""
+ 					+ "If true and the player/camera is moving quickly \n"
+ 					+ "Distant Horizons will pause world gen to improve loading speed \n"

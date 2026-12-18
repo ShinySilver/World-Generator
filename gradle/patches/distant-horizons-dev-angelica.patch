@@ -1,0 +1,14 @@
+--- a/dh/forge17/src/main/java/com/seibel/distanthorizons/forge17/modAccessor/AngelicaAccessor.java
++++ b/dh/forge17/src/main/java/com/seibel/distanthorizons/forge17/modAccessor/AngelicaAccessor.java
+@@ -11,2 +11,3 @@
+ import net.minecraft.client.shader.Framebuffer;
++import net.minecraft.launchwrapper.Launch;
+ 
+@@ -52,2 +53,7 @@
+ 		
++		if (Boolean.TRUE.equals(Launch.blackboard.get("fml.deobfuscatedEnvironment")))
++		{
++			return;
++		}
++
+ 		String installedVersion = angelica.getVersion();

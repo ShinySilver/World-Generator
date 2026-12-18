@@ -1,0 +1,10 @@
+generator.RWG3=RWG3
+generator.RWG3BiomeDemo=RWG3 biome demo
+
+rwg3.compass.climate.hot=Hot
+rwg3.compass.climate.jungle=Jungle
+rwg3.compass.climate.temperate=Temperate
+rwg3.compass.climate.cold=Cold
+rwg3.compass.climate.join=%s and %s
+rwg3.compass.climate.single=%s climate
+rwg3.compass.climate.multiple=%s climates

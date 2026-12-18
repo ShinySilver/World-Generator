@@ -1,0 +1,18 @@
+diff --git a/src/main/java/com/gtnewhorizons/angelica/compat/cubicchunks/CubicChunksAPI.java b/src/main/java/com/gtnewhorizons/angelica/compat/cubicchunks/CubicChunksAPI.java
+index a5e557b3..65849492 100644
+--- a/src/main/java/com/gtnewhorizons/angelica/compat/cubicchunks/CubicChunksAPI.java
++++ b/src/main/java/com/gtnewhorizons/angelica/compat/cubicchunks/CubicChunksAPI.java
+@@ -12,9 +12,10 @@ import com.gtnewhorizons.angelica.compat.mojang.ChunkSectionPos;
+ 
+ public class CubicChunksAPI {
+ 
+-    /** Fixed cubic render range: Y -256 inclusive through +512 exclusive, expressed in 16-block sections. */
+-    public static final int MIN_RENDER_SECTION_Y = -16;
+-    public static final int MAX_RENDER_SECTION_Y_EXCLUSIVE = 32;
++    // Cover RWG3's generated terrain while bounding Celeritas's dense lattice.
++    // At 64 chunks it uses 139 × 139 × 194 slots, below the 2^22 slot limit.
++    public static final int MIN_RENDER_SECTION_Y = -64;
++    public static final int MAX_RENDER_SECTION_Y_EXCLUSIVE = 128;
+ 
+     public static ExtendedBlockStorage getCubeStorage(World world, int x, int y, int z) {
+         Cube cube = ((ICubeProviderInternal) world.getChunkProvider()).getLoadedCube(x, y, z);

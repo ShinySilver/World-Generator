@@ -1,0 +1,126 @@
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
+
+def sourceCheckout = { String property, String name, String fallback ->
+    def local = file("dependencies/${name}")
+    file(providers.gradleProperty(property).getOrElse(local.isDirectory() ? local.path : fallback))
+}
+
+def cc = sourceCheckout('cubicChunksSource', 'CubicChunks1710', '../Realistic-World-Gen/dependencies/CubicChunks1710')
+def celeritas = sourceCheckout('celeritasSource', 'Celeritas', '../Realistic-World-Gen/dependencies/Celeritas')
+def angelica = sourceCheckout('angelicaSource', 'Angelica', '../Realistic-World-Gen/dependencies/Angelica')
+def dh = sourceCheckout('distantHorizonsSource', 'DistantHorizons-RWG', '../DistantHorizons-RWG')
+
+def ccOverride = providers.gradleProperty('cubicChunksJar')
+def ccJar = ccOverride.map { file(it) }.getOrElse(new File(cc, 'build/rwg/cubicchunks-dev.jar'))
+def celeritasJar = new File(celeritas, 'common/build/rwg/celeritas-common.jar')
+def angelicaJar = new File(angelica, 'build/rwg/angelica-dev.jar')
+def dhJar = new File(dh, 'dh/forge17/build/rwg/distanthorizons.jar')
+
+def nestedBuild = { String name, File checkout, List<String> arguments ->
+    def gradleHome = gradle.gradleUserHomeDir
+    def maxWorkers = gradle.startParameter.maxWorkerCount
+    def parallel = gradle.startParameter.parallelProjectExecutionEnabled
+    def offline = gradle.startParameter.offline
+    tasks.register(name, Exec) {
+        group = 'build setup'
+        workingDir(checkout)
+        environment('GRADLE_USER_HOME', gradleHome.absolutePath)
+        commandLine(['./gradlew', '--no-daemon', "--max-workers=${maxWorkers}"] +
+                (parallel ? ['--parallel'] : ['--no-parallel']) +
+                (offline ? ['--offline'] : []) + arguments)
+        doFirst {
+            if (!new File(checkout, 'gradlew').isFile()) {
+                throw new GradleException("Missing Gradle checkout at ${checkout}. Run python3 scripts/init_render_dependencies.py or set its source override.")
+            }
+        }
+    }
+}
+
+def applyDependencyPatches = { buildTask, File checkout, List<File> patches ->
+    def execProviders = providers
+    buildTask.configure {
+        inputs.files(patches)
+        doFirst {
+            patches.each { patch ->
+                def applied = execProviders.exec {
+                    workingDir(checkout)
+                    commandLine('git', 'apply', '--reverse', '--check', patch.absolutePath)
+                    ignoreExitValue = true
+                }.result.get().exitValue == 0
+                if (!applied) {
+                    execProviders.exec {
+                        workingDir(checkout)
+                        commandLine('git', 'apply', patch.absolutePath)
+                    }.result.get()
+                }
+            }
+        }
+    }
+}
+
+def buildCC = nestedBuild('buildLocalCubicChunks', cc, ['syncRwgDevJar'])
+buildCC.configure { onlyIf { !ccOverride.isPresent() } }
+applyDependencyPatches(buildCC, cc, [file('gradle/patches/cubic-chunks-block-lod.patch')])
+
+def buildCeleritas = nestedBuild('buildLocalCeleritas', celeritas, [':common:jar', '-Pceleritas_target_versions=1.7.10'])
+def stageCeleritas = tasks.register('stageLocalCeleritas', Sync) {
+    dependsOn(buildCeleritas)
+    from(new File(celeritas, 'common/build/libs')) {
+        include('*.jar')
+        exclude('*-sources.jar', '*-javadoc.jar')
+        rename { 'celeritas-common.jar' }
+    }
+    into(celeritasJar.parentFile)
+}
+
+def stageLatestJar = { String name, buildTask, File jarDirectory, List<String> includes,
+                       List<String> excludes, File stagedJar ->
+    tasks.register(name) {
+        dependsOn(buildTask)
+        inputs.files(fileTree(jarDirectory) {
+            include(includes)
+            exclude(excludes)
+        })
+        outputs.file(stagedJar)
+        doLast { task ->
+            def source = task.inputs.files.files.max { it.lastModified() }
+            if (source == null) {
+                throw new GradleException("No matching JAR in ${jarDirectory}")
+            }
+            Files.createDirectories(stagedJar.parentFile.toPath())
+            Files.copy(source.toPath(), stagedJar.toPath(), StandardCopyOption.REPLACE_EXISTING)
+        }
+    }
+}
+
+def buildAngelica = nestedBuild('buildLocalAngelica', angelica, ['downgradeJar', "-PlocalCeleritasJar=${celeritasJar.absolutePath}".toString()])
+buildAngelica.configure { dependsOn(stageCeleritas) }
+applyDependencyPatches(buildAngelica, angelica, [file('gradle/patches/angelica-cubic-render-height.patch')])
+def stageAngelica = stageLatestJar('stageLocalAngelica', buildAngelica, new File(angelica, 'build/libs'),
+        ['*-dev.jar'], [], angelicaJar)
+
+def buildDH = nestedBuild('buildLocalDistantHorizons', dh, ['build', "-PcubicChunksApiJar=${ccJar.absolutePath}".toString()])
+buildDH.configure { dependsOn(buildCC) }
+applyDependencyPatches(buildDH, dh, [
+    file('gradle/patches/distant-horizons-block-lod.patch'),
+    file('gradle/patches/distant-horizons-dev-angelica.patch'),
+    file('gradle/patches/distant-horizons-generation-defaults.patch')
+])
+def stageDH = stageLatestJar('stageLocalDistantHorizons', buildDH, new File(dh, 'dh/forge17/build/libs'),
+        ['DistantHorizons-forge17-*-1.7.10.jar'], ['*-all.jar', '*-sources.jar'], dhJar)
+
+dependencies {
+    devOnlyNonPublishable(files(ccJar))
+    runtimeOnlyNonPublishable(files(angelicaJar))
+    if (!(providers.gradleProperty('lodProfileRunDir').isPresent()
+            && providers.gradleProperty('lodProfileWithoutDh').isPresent())) {
+        runtimeOnlyNonPublishable(rfg.deobf(files(dhJar)))
+    }
+}
+
+tasks.register('buildDependencies') {
+    group = 'build setup'
+    description = 'Builds and stages the pinned local renderer dependencies.'
+    dependsOn(stageAngelica, stageDH)
+}
