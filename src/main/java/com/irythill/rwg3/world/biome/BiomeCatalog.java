@@ -787,7 +787,7 @@ public final class BiomeCatalog {
                 .terrain(Preset.FLAT_LAKES, TAIGA_LAKES)
                 .decorate(
                     builder -> builder.structures(ForestRecipes.pineAndSpruce(ForestRecipes.ConiferLayout.OPEN, 128))
-                        .surfaceDetail(ForestRecipes.lakesideGroundCover()))
+                        .surfaceDetail(ForestRecipes.lakesideGroundCover(false)))
                 .atWithDecorationSalt(24, CORE, COLD, TEMPERATE)
                 .build(support),
             BiomeCatalogEntry.builder(153, "Dense Taiga", VanillaBiome.TAIGA)
@@ -806,12 +806,14 @@ public final class BiomeCatalog {
                     builder -> builder.structures(ForestRecipes.tallPineGroves(ForestRecipes.RedwoodDensity.DENSE)))
                 .atWithDecorationSalt(26, CORE, COLD, TEMPERATE)
                 .build(support),
-            BiomeCatalogEntry.builder(155, "Cold Forest 5", VanillaBiome.TAIGA)
+            BiomeCatalogEntry.builder(155, "Taiga Hills", VanillaBiome.TAIGA)
                 .family(BiomeFamily.TAIGA)
-                .terrain(grassland(70, 180, 7, 100, 38, 260, false), FOREST_FLOOR)
+                .terrainCategory(TerrainRegionKind.HILL)
+                .terrain(grassland(70, 180, 7, 100, 38, 260, false), TAIGA_LAKES)
                 .decorate(
                     builder -> builder
-                        .structures(ForestRecipes.tallPineGroves(ForestRecipes.RedwoodDensity.LOW_DENSITY)))
+                        .structures(ForestRecipes.tallPineGroves(ForestRecipes.RedwoodDensity.LOW_DENSITY))
+                        .surfaceDetail(ForestRecipes.lakesideGroundCover(true)))
                 .atWithDecorationSalt(27, CORE, COLD, TEMPERATE)
                 .build(support),
             BiomeCatalogEntry.builder(175, "Temperate Forest 1", VanillaBiome.FOREST)

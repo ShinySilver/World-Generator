@@ -56,13 +56,18 @@ public final class ForestRecipes {
             pumpkinRange);
     }
 
-    public static DecorationPass lakesideGroundCover() {
-        return new DecorationPass(0x3D0C4968F5A26B17L, 0, 0, context -> {
+    public static DecorationPass lakesideGroundCover(boolean mushrooms) {
+        return new DecorationPass(0x3D0C4968F5A26B17L, mushrooms ? 1 : 0, 0, context -> {
             context.placement()
                 .surface(24, 110, (region, rng, x, y, z) -> {
                     if (y < TerrainSurface.SEA || region.getBlock(x, y, z) != Blocks.air) return false;
                     Block ground = region.getBlock(x, y - 1, z);
                     if (ground != Blocks.grass && ground != Blocks.dirt) return false;
+                    if (mushrooms && ground == Blocks.dirt
+                        && region.getMetadata(x, y - 1, z) == 2
+                        && rng.nextInt(24) == 0
+                        && underCanopy(region, x, y, z)
+                        && mushroomGroup(context.placement(), region, rng, x, y, z)) return true;
                     boolean fern = y <= TerrainSurface.SEA + 4 || rng.nextInt(3) == 0;
                     region.setBlock(x, y, z, Blocks.tallgrass, fern ? 2 : 1);
                     return true;
@@ -231,18 +236,7 @@ public final class ForestRecipes {
                     if (rng.nextInt(4) == 0) pine = new SmallPineFeature(1, 5 + rng.nextInt(4));
                     else pine = rng.nextInt(6) == 0 ? new SmallPineFeature(1 + rng.nextInt(3), 4 + rng.nextInt(4))
                         : new SmallPineFeature(4 + rng.nextInt(6), 5 + rng.nextInt(10));
-                    if (!pine.generate(region, rng, bx, y, bz)) return false;
-                    for (int dx = -3; dx <= 3; dx++) {
-                        for (int dz = -3; dz <= 3; dz++) {
-                            int distance = dx * dx + dz * dz;
-                            if (distance > 9 || distance > 5 + 6 * noise.gradient(bx + dx, bz + dz, 5)) continue;
-                            int ground = placement.elevationAt(bx + dx, bz + dz);
-                            if (ground >= TerrainSurface.SEA
-                                && region.getBlock(bx + dx, ground, bz + dz) == Blocks.grass)
-                                region.setBlock(bx + dx, ground, bz + dz, Blocks.dirt, 2);
-                        }
-                    }
-                    return true;
+                    return plantTaigaPine(pine, placement, region, noise, rng, bx, y, bz);
                 }
                 if (y < 90) {
                     if (rng.nextInt(10) != 0)
@@ -265,6 +259,21 @@ public final class ForestRecipes {
         } else shrubs(placement, 4, 110, false, 2, 2);
     }
 
+    private static boolean plantTaigaPine(SmallPineFeature pine, Placement placement, DetachedGenerationRegion region,
+        PeriodicNoise noise, Random rng, int bx, int y, int bz) {
+        if (!pine.generate(region, rng, bx, y, bz)) return false;
+        for (int dx = -3; dx <= 3; dx++) {
+            for (int dz = -3; dz <= 3; dz++) {
+                int distance = dx * dx + dz * dz;
+                if (distance > 9 || distance > 5 + 6 * noise.gradient(bx + dx, bz + dz, 5)) continue;
+                int ground = placement.elevationAt(bx + dx, bz + dz);
+                if (ground >= TerrainSurface.SEA && region.getBlock(bx + dx, ground, bz + dz) == Blocks.grass)
+                    region.setBlock(bx + dx, ground, bz + dz, Blocks.dirt, 2);
+            }
+        }
+        return true;
+    }
+
     private static void tallPineGroves(PeriodicNoise noise, boolean light, boolean plains, int x, int z, Random random,
         Placement placement) {
         double density = noise.gradient(x, z, 80) * (light ? 40 : 60) + (plains ? -15 : 10);
@@ -273,17 +282,28 @@ public final class ForestRecipes {
             double heightPenalty = (y - 70) / 5.0;
             int base = plains ? 11 + rng.nextInt(11) : (int) (14 - heightPenalty) + rng.nextInt(light ? 8 : 6);
             int crown = plains ? 15 + rng.nextInt(15) : (int) (15 - heightPenalty) + rng.nextInt(light ? 12 : 10);
-            return SmallPineFeature.large(base, crown, light ? 0 : 1)
-                .generate(region, rng, bx, y, bz);
+            SmallPineFeature pine = SmallPineFeature.large(base, crown, light ? 0 : 1);
+            if (plains) return plantTaigaPine(pine, placement, region, noise, rng, bx, y, bz);
+            return pine.generate(region, rng, bx, y, bz);
         });
         if (density > 5) placement.surface(light ? 6 : 3, 120, (region, rng, bx, y, bz) -> {
+            if (plains) {
+                SmallPineFeature pine = new SmallPineFeature(2 + rng.nextInt(5), 5 + rng.nextInt(7));
+                return plantTaigaPine(pine, placement, region, noise, rng, bx, y, bz);
+            }
             StructuralFeature feature = rng.nextInt(4) == 0
                 ? new SmallPineFeature(4 + rng.nextInt(7), 6 + rng.nextInt(9), 0)
                 : ordinaryBroadleaf(rng);
             return feature.generate(region, rng, bx, y, bz);
         });
         if (random.nextInt(4) == 0) log(placement, 1, 100);
-        shrubs(placement, 3, 110, false, 1, 3);
+        if (plains) {
+            placement.surface(
+                3,
+                110,
+                (region, rng, bx, y, bz) -> y > TerrainSurface.SEA + 2
+                    && new ShrubFeature(1 + rng.nextInt(3), 1, 1).generate(region, rng, bx, y, bz));
+        } else shrubs(placement, 3, 110, false, 1, 3);
     }
 
     private static void mixedPineAndBroadleaf(PeriodicNoise noise, int x, int z, Random random, Placement placement) {
