@@ -2,8 +2,10 @@ package com.irythill.rwg3.world.decorations.recipes;
 
 import java.util.Random;
 
+import net.minecraft.block.Block;
 import net.minecraft.init.Blocks;
 
+import com.cardinalstar.cubicchunks.api.worldgen.DetachedGenerationRegion;
 import com.irythill.rwg3.utils.PeriodicNoise;
 import com.irythill.rwg3.world.decorations.features.BirchFeature;
 import com.irythill.rwg3.world.decorations.features.BlobFeature;
@@ -14,6 +16,7 @@ import com.irythill.rwg3.world.decorations.features.ShrubFeature;
 import com.irythill.rwg3.world.decorations.features.SmallPineFeature;
 import com.irythill.rwg3.world.decorations.features.StructuralFeature;
 import com.irythill.rwg3.world.decorations.features.TieredConifers;
+import com.irythill.rwg3.world.decorations.recipes.DecorationRecipe.DecorationPass;
 import com.irythill.rwg3.world.decorations.recipes.DecorationRecipe.Placement;
 
 public final class ForestRecipes {
@@ -50,6 +53,86 @@ public final class ForestRecipes {
                 context.placement()),
             20,
             pumpkinRange);
+    }
+
+    public static DecorationRecipe denseTaiga() {
+        return withPumpkins(context -> {
+            Placement placement = context.placement();
+            double density = 8 + 18 * context.noise()
+                .gradient(context.x(), context.z(), 52);
+            rocks(placement, MOSSY_ROCK, 2, 95, 8);
+            placement.surface(attempts(Math.min(16, density)), 110, (region, rng, x, y, z) -> {
+                SmallPineFeature tree = rng.nextInt(3) == 0
+                    ? new SmallPineFeature(1 + rng.nextInt(3), 5 + rng.nextInt(5))
+                    : SmallPineFeature.large(9 + rng.nextInt(7), 12 + rng.nextInt(8), 1);
+                return tree.generate(region, rng, x, y, z);
+            });
+            placement.surface(
+                3,
+                110,
+                (region, rng, x, y, z) -> new ShrubFeature(1 + rng.nextInt(3), 1, 1).generate(region, rng, x, y, z));
+            if (context.random()
+                .nextInt(8) == 0) log(placement, 1, 110);
+        }, 15, 100);
+    }
+
+    public static DecorationPass taigaGroundCover() {
+        return new DecorationPass(0x54BCAC719CA9FD32L, 1, 0, context -> {
+            context.placement()
+                .surface(72, 110, (region, rng, x, y, z) -> {
+                    if (region.getBlock(x, y, z) != Blocks.air) return false;
+                    Block ground = region.getBlock(x, y - 1, z);
+                    if (ground != Blocks.grass && ground != Blocks.dirt) return false;
+                    boolean shaded = underCanopy(region, x, y, z);
+                    boolean podzol = ground == Blocks.dirt && region.getMetadata(x, y - 1, z) == 2;
+                    if (shaded && ground == Blocks.grass
+                        && context.noise()
+                            .gradient(x, z, 9) > -0.12) {
+                        region.setBlock(x, y - 1, z, Blocks.dirt, 2);
+                        podzol = true;
+                    }
+                    if (shaded && podzol
+                        && rng.nextInt(16) == 0
+                        && mushroomGroup(context.placement(), region, rng, x, y, z)) return true;
+                    if (rng.nextInt(shaded ? 3 : 2) == 0) {
+                        boolean fern = rng.nextInt(4) < (shaded ? 3 : 1);
+                        region.setBlock(x, y, z, Blocks.tallgrass, fern ? 2 : 1);
+                    } else return podzol && ground == Blocks.grass;
+                    return true;
+                });
+        });
+    }
+
+    private static boolean underCanopy(DetachedGenerationRegion region, int x, int y, int z) {
+        for (int dy = 4; dy <= 28; dy += 4) {
+            if (region.getBlock(x, y + dy, z) == Blocks.leaves) return true;
+        }
+        return false;
+    }
+
+    private static boolean mushroomGroup(Placement placement, DetachedGenerationRegion region, Random rng, int x, int y,
+        int z) {
+        Block mushroom = rng.nextInt(4) == 0 ? Blocks.red_mushroom : Blocks.brown_mushroom;
+        int target = 2 + rng.nextInt(3);
+        int count = 1;
+        int start = rng.nextInt(8);
+        for (int i = 0; i < 8 && count < target; i++) {
+            int slot = (start + i * 3) % 8;
+            if (slot >= 4) slot++;
+            int bx = x + slot % 3 - 1;
+            int bz = z + slot / 3 - 1;
+            int ground = placement.elevationAt(bx, bz);
+            if (ground < y - 2 || ground > y
+                || region.getBlock(bx, ground + 1, bz) != Blocks.air
+                || region.getBlock(bx, ground, bz) != Blocks.dirt
+                || region.getMetadata(bx, ground, bz) != 2
+                || !underCanopy(region, bx, ground + 1, bz)) continue;
+            region.setBlock(bx, ground + 1, bz, mushroom, 0);
+            count++;
+        }
+        if (count == 1) return false;
+        region.setBlock(x, y, z, mushroom, 0);
+        return true;
     }
 
     public static DecorationRecipe tallPineGroves(RedwoodDensity density) {

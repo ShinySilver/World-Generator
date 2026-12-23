@@ -786,11 +786,13 @@ public final class BiomeCatalog {
                     builder -> builder.structures(ForestRecipes.pineAndSpruce(ForestRecipes.ConiferLayout.OPEN, 128)))
                 .atWithDecorationSalt(24, CORE, COLD, TEMPERATE)
                 .build(support),
-            BiomeCatalogEntry.builder(153, "Cold Forest 3", VanillaBiome.TAIGA)
+            BiomeCatalogEntry.builder(153, "Dense Taiga", VanillaBiome.TAIGA)
                 .family(BiomeFamily.TAIGA)
-                .terrain(hills(230, 120, 90), FOREST_FLOOR)
+                .terrainCategory(TerrainRegionKind.PLAIN)
+                .terrain(hills(230, 120, 0, 260, 0, 2.25, 0.35), FOREST_FLOOR)
                 .decorate(
-                    builder -> builder.structures(ForestRecipes.tallPineGroves(ForestRecipes.RedwoodDensity.LIGHT)))
+                    builder -> builder.structures(ForestRecipes.denseTaiga())
+                        .surfaceDetail(ForestRecipes.taigaGroundCover()))
                 .atWithDecorationSalt(25, CORE, COLD, TEMPERATE)
                 .build(support),
             BiomeCatalogEntry.builder(154, "Cold Forest 4", VanillaBiome.TAIGA)
