@@ -172,6 +172,7 @@ public final class PreviewWindow extends JFrame {
         Object source = event.getSource();
         if (!(source instanceof Component) || SwingUtilities.getWindowAncestor((Component) source) != this)
             return false;
+        if (SwingUtilities.getAncestorOfClass(PreviewBiomeCatalog.class, (Component) source) != null) return false;
         int direction;
         switch (event.getKeyCode()) {
             case KeyEvent.VK_TAB:

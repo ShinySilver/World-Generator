@@ -36,3 +36,26 @@ tasks.named<Jar>("jar") {
         attributes["Main-Class"] = "com.irythill.rwg3.preview.PreviewLauncher"
     }
 }
+
+val previewBiomeCatalog = layout.buildDirectory.file("generated/preview/rwg3-preview-biome-catalog.txt")
+val exportPreviewBiomeCatalog by tasks.registering(JavaExec::class) {
+    val main = sourceSets.main.get()
+    classpath = files(main.output.classesDirs, main.compileClasspath, configurations.runtimeClasspath)
+    mainClass.set("com.irythill.rwg3.preview.PreviewBiomeCatalogExport")
+    args(previewBiomeCatalog.get().asFile)
+    outputs.file(previewBiomeCatalog)
+}
+
+tasks.processResources {
+    from(exportPreviewBiomeCatalog)
+}
+
+tasks.register<JavaExec>("biomeAuditData") {
+    group = "verification"
+    description = "Prints the biome catalog and climate memberships as tab-separated rows"
+    val main = sourceSets.main.get()
+    dependsOn(tasks.named("compileJava"))
+    classpath = files(main.output.classesDirs, main.compileClasspath, configurations.runtimeClasspath)
+    mainClass.set("com.irythill.rwg3.preview.PreviewBiomeCatalogExport")
+    args("--audit")
+}

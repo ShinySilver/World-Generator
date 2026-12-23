@@ -1,6 +1,6 @@
 package com.irythill.rwg3.world.support;
 
-import java.util.HashMap;
+import java.util.EnumMap;
 import java.util.Map;
 
 import net.minecraft.block.Block;
@@ -18,18 +18,33 @@ import cpw.mods.fml.common.Loader;
 /** Resolves and caches optional BOP sources during catalog registration. */
 public final class BopBiomeSource {
 
+    public interface Reference {
+
+        Source resolve(BopBiomeSource support);
+    }
+
     @com.github.bsideup.jabel.Desugar
-    public record Source(BiomeGenBase biome, TreeMaterials materials) {}
+    public record Source(BiomeGenBase biome, TreeMaterials materials, String name, boolean bop) {}
 
-    private final boolean loaded = Loader.isModLoaded("BiomesOPlenty");
-    private final Map<String, Source> sources = new HashMap<>();
+    private final boolean resolveInstalledBiomes;
+    private final boolean loaded;
+    private final Map<BOPBiome, Source> sources = new EnumMap<>(BOPBiome.class);
 
-    public Source resolve(String field) {
-        if (!loaded) return new Source(null, null);
-        return sources.computeIfAbsent(field, key -> {
-            BiomeGenBase biome = lookup(key);
-            if (biome == null) RWG3Mod.LOG.warn("RWG3 cannot find BOP biome {}", key);
-            return new Source(biome, biome == null ? null : treeMaterials(key));
+    public BopBiomeSource(boolean resolveInstalledBiomes) {
+        this.resolveInstalledBiomes = resolveInstalledBiomes;
+        loaded = resolveInstalledBiomes && Loader.isModLoaded("BiomesOPlenty");
+    }
+
+    public Source vanilla(VanillaBiome source) {
+        return new Source(resolveInstalledBiomes ? source.biome() : null, null, source.label(), false);
+    }
+
+    public Source resolve(BOPBiome source) {
+        if (!loaded) return new Source(null, null, source.label(), true);
+        return sources.computeIfAbsent(source, key -> {
+            BiomeGenBase biome = lookup(key.field());
+            if (biome == null) RWG3Mod.LOG.warn("RWG3 cannot find BOP biome {}", key.field());
+            return new Source(biome, biome == null ? null : treeMaterials(key), key.label(), true);
         });
     }
 
@@ -42,21 +57,21 @@ public final class BopBiomeSource {
         }
     }
 
-    private static TreeMaterials treeMaterials(String field) {
-        return switch (field) {
-            case "oasis", "tropics" -> palette(BOPCBlocks.logs2, 3, BOPCBlocks.colorizedLeaves1, 2);
-            case "cherryBlossomGrove" -> palette(BOPCBlocks.logs1, 1, BOPCBlocks.leaves3, 3);
-            case "coniferousForest" -> palette(BOPCBlocks.logs1, 3, BOPCBlocks.leaves2, 1);
-            case "mapleWoods" -> palette(Blocks.log, 0, BOPCBlocks.leaves3, 2);
-            case "redwoodForest" -> palette(BOPCBlocks.logs3, 0, BOPCBlocks.colorizedLeaves1, 3);
-            case "temperateRainforest" -> palette(BOPCBlocks.logs3, 1, BOPCBlocks.colorizedLeaves2, 0);
-            case "bambooForest" -> palette(BOPCBlocks.bamboo, 0, BOPCBlocks.leaves1, 1);
-            case "bayou" -> palette(BOPCBlocks.logs3, 1, BOPCBlocks.colorizedLeaves2, 0);
-            case "mangrove" -> palette(BOPCBlocks.logs2, 2, BOPCBlocks.colorizedLeaves1, 1);
-            case "rainforest" -> palette(Blocks.log, 0, BOPCBlocks.colorizedLeaves2, 3);
-            case "tropicalRainforest" -> palette(BOPCBlocks.logs4, 3, BOPCBlocks.colorizedLeaves2, 2);
-            case "fen" -> palette(Blocks.log2, 1, BOPCBlocks.leaves2, 0);
-            case "bog" -> palette(Blocks.log2, 1, Blocks.leaves2, 1);
+    private static TreeMaterials treeMaterials(BOPBiome source) {
+        return switch (source) {
+            case OASIS, TROPICS -> palette(BOPCBlocks.logs2, 3, BOPCBlocks.colorizedLeaves1, 2);
+            case CHERRY_BLOSSOM_GROVE -> palette(BOPCBlocks.logs1, 1, BOPCBlocks.leaves3, 3);
+            case CONIFEROUS_FOREST -> palette(BOPCBlocks.logs1, 3, BOPCBlocks.leaves2, 1);
+            case MAPLE_WOODS -> palette(Blocks.log, 0, BOPCBlocks.leaves3, 2);
+            case REDWOOD_FOREST -> palette(BOPCBlocks.logs3, 0, BOPCBlocks.colorizedLeaves1, 3);
+            case TEMPERATE_RAINFOREST -> palette(BOPCBlocks.logs3, 1, BOPCBlocks.colorizedLeaves2, 0);
+            case BAMBOO_FOREST -> palette(BOPCBlocks.bamboo, 0, BOPCBlocks.leaves1, 1);
+            case BAYOU -> palette(BOPCBlocks.logs3, 1, BOPCBlocks.colorizedLeaves2, 0);
+            case MANGROVE -> palette(BOPCBlocks.logs2, 2, BOPCBlocks.colorizedLeaves1, 1);
+            case RAINFOREST -> palette(Blocks.log, 0, BOPCBlocks.colorizedLeaves2, 3);
+            case TROPICAL_RAINFOREST -> palette(BOPCBlocks.logs4, 3, BOPCBlocks.colorizedLeaves2, 2);
+            case FEN -> palette(Blocks.log2, 1, BOPCBlocks.leaves2, 0);
+            case BOG -> palette(Blocks.log2, 1, Blocks.leaves2, 1);
             default -> null;
         };
     }

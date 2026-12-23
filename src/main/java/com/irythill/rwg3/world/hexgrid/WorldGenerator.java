@@ -6,15 +6,14 @@ import java.util.List;
 
 import com.irythill.rwg3.world.hexgrid.hex.Vec2;
 import com.irythill.rwg3.world.hexgrid.steps.BaseHeightStep;
-import com.irythill.rwg3.world.hexgrid.steps.BiomeFamilyStep;
+import com.irythill.rwg3.world.hexgrid.steps.ClimateProfileStep;
 import com.irythill.rwg3.world.hexgrid.steps.ContinentalPlatesStep;
-import com.irythill.rwg3.world.hexgrid.steps.HeightRedistributionStep;
 import com.irythill.rwg3.world.hexgrid.steps.IGenerationStep;
 import com.irythill.rwg3.world.hexgrid.steps.MergePlatesStep;
 import com.irythill.rwg3.world.hexgrid.steps.PlateMotionStep;
 import com.irythill.rwg3.world.hexgrid.steps.PlatePlacementStep;
 import com.irythill.rwg3.world.hexgrid.steps.TemperatureStep;
-import com.irythill.rwg3.world.hexgrid.steps.TerrainBiomeFamilyStep;
+import com.irythill.rwg3.world.hexgrid.steps.TerrainClimateProfileStep;
 import com.irythill.rwg3.world.hexgrid.steps.TerrainRegionsStep;
 import com.irythill.rwg3.world.hexgrid.steps.WindHumidityStep;
 
@@ -36,16 +35,22 @@ public final class WorldGenerator {
     private WorldGenerator(boolean traced) {
         this.traced = traced;
         register("plates", "Plates", new PlatePlacementStep());
-        register("continental-plates", "Continental plates", new ContinentalPlatesStep());
+        register("continent-seeds", "Continent seeds", new ContinentalPlatesStep());
+        register("continent-growth", "Continent growth to 60%", ContinentalPlatesStep::grow);
+        register("continent-merging", "Merge continents across broad borders", ContinentalPlatesStep::mergeContinents);
+        register("continent-separation", "Ocean between continents", ContinentalPlatesStep::separate);
+        register(
+            "continental-plates",
+            "Submerge coastal plates with over 85% land contact",
+            ContinentalPlatesStep::erodeCoasts);
         register("merged-plates", "Merged plates", new MergePlatesStep());
         register("plate-motion", "Plate motion", new PlateMotionStep());
         register("base-height", "Base height", new BaseHeightStep());
-        register("height-redistribution", "Height redistribution", new HeightRedistributionStep());
         register("temperature", "Temperature", new TemperatureStep());
         register("wind-humidity", "Wind and humidity", new WindHumidityStep());
-        register("biome-families", "Biome families", new BiomeFamilyStep());
+        register("climate-profiles", "Climate profiles", new ClimateProfileStep());
         register("terrain-regions", "Terrain regions", new TerrainRegionsStep());
-        register("terrain-biome-families", "Terrain category × biome family", new TerrainBiomeFamilyStep());
+        register("terrain-climate-profiles", "Terrain category × climate profile", new TerrainClimateProfileStep());
     }
 
     public static WorldGenerator traced() {

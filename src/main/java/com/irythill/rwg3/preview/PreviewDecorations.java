@@ -4,7 +4,7 @@ import java.awt.Color;
 import java.util.Locale;
 import java.util.StringJoiner;
 
-import com.irythill.rwg3.world.hexgrid.BiomeFamily;
+import com.irythill.rwg3.world.hexgrid.ClimateProfile;
 import com.irythill.rwg3.world.hexgrid.Hex;
 import com.irythill.rwg3.world.hexgrid.World;
 import com.irythill.rwg3.world.hexgrid.hex.Vec2;
@@ -33,10 +33,18 @@ public final class PreviewDecorations {
             .getRGB();
     }
 
+    public static int continents(Hex hex) {
+        return plateColour(hex.oceanic, hex.oceanic ? hex.plateId : hex.continentSeed + 1);
+    }
+
     public static int oceanicPlates(Hex hex) {
-        long mixed = Integer.toUnsignedLong(hex.plateId) * 0x9E3779B97F4A7C15L;
+        return plateColour(hex.oceanic, hex.plateId);
+    }
+
+    private static int plateColour(boolean oceanic, int id) {
+        long mixed = Integer.toUnsignedLong(id) * 0x9E3779B97F4A7C15L;
         double random = (mixed >>> 11) * 0x1.0p-53;
-        if (hex.oceanic) {
+        if (oceanic) {
             float hue = (float) (0.54 + random * 0.10);
             float saturation = (float) (0.62 + random * 0.25);
             float brightness = (float) (0.58 + random * 0.32);
@@ -65,10 +73,10 @@ public final class PreviewDecorations {
     }
 
     public static String terrainBiomeFamilyTooltip(Hex hex) {
-        if (hex.dominantBiomeFamily == null) return "Ocean";
+        if (hex.dominantClimateProfile == null) return "Ocean";
         TerrainRegionKind terrain = hex.terrainRegionKind;
-        if (terrain == null || terrain == TerrainRegionKind.UNCLASSIFIED) return hex.dominantBiomeFamily.label;
-        return terrain.label + " × " + hex.dominantBiomeFamily.label;
+        if (terrain == null || terrain == TerrainRegionKind.UNCLASSIFIED) return hex.dominantClimateProfile.label;
+        return terrain.label + " × " + hex.dominantClimateProfile.label;
     }
 
     public static int temperature(Hex hex) {
@@ -102,17 +110,17 @@ public final class PreviewDecorations {
             hex.wind.y);
     }
 
-    static Color biomeFamilyColour(BiomeFamily family) {
+    static Color biomeFamilyColour(ClimateProfile family) {
         return BIOME_FAMILIES[family.ordinal()];
     }
 
     public static int biomeFamily(Hex hex) {
-        if (hex.biomeFamilyWeights == null) {
+        if (hex.climateProfileWeights == null) {
             return ramp(WATER, WATER_STOPS, normalize(hex.height, OCEAN_MINIMUM_HEIGHT, World.SEA_LEVEL));
         }
         double red = 0.0, green = 0.0, blue = 0.0;
-        for (int index = 0; index < hex.biomeFamilyWeights.length; index++) {
-            double weight = hex.biomeFamilyWeights[index] / 100.0;
+        for (int index = 0; index < hex.climateProfileWeights.length; index++) {
+            double weight = hex.climateProfileWeights[index] / 100.0;
             red += BIOME_FAMILIES[index].getRed() * weight;
             green += BIOME_FAMILIES[index].getGreen() * weight;
             blue += BIOME_FAMILIES[index].getBlue() * weight;
@@ -122,11 +130,11 @@ public final class PreviewDecorations {
 
     public static String biomeFamilyTooltip(Hex hex) {
         String summary = terrainBiomeFamilyTooltip(hex);
-        if (hex.biomeFamilyWeights == null) return summary;
+        if (hex.climateProfileWeights == null) return summary;
         StringJoiner percentages = new StringJoiner("\n");
-        BiomeFamily[] families = BiomeFamily.values();
+        ClimateProfile[] families = ClimateProfile.values();
         for (int index = 0; index < families.length; index++) {
-            float weight = hex.biomeFamilyWeights[index];
+            float weight = hex.climateProfileWeights[index];
             if (weight < 0.05) continue;
             percentages.add(String.format(Locale.ROOT, "%s %.1f%%", families[index].label, weight));
         }

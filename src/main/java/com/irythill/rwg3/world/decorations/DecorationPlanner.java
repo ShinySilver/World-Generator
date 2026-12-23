@@ -32,6 +32,7 @@ import com.google.common.cache.CacheBuilder;
 import com.irythill.rwg3.RWG3Mod;
 import com.irythill.rwg3.utils.PeriodicNoise;
 import com.irythill.rwg3.world.biome.BiomeCatalog.Variant;
+import com.irythill.rwg3.world.decorations.features.BlobFeature;
 import com.irythill.rwg3.world.decorations.features.DetachedFeature;
 import com.irythill.rwg3.world.decorations.features.StructuralFeature;
 import com.irythill.rwg3.world.decorations.recipes.DecorationRecipe;
@@ -39,6 +40,7 @@ import com.irythill.rwg3.world.decorations.recipes.DecorationRecipe.ChunkDecorat
 import com.irythill.rwg3.world.decorations.recipes.DecorationRecipe.DecorationPass;
 import com.irythill.rwg3.world.decorations.recipes.PointDecorations;
 import com.irythill.rwg3.world.decorations.recipes.PointDecorations.Channel;
+import com.irythill.rwg3.world.hexgrid.HexBiomePlacement.Boundary;
 import com.irythill.rwg3.world.hexgrid.World;
 import com.irythill.rwg3.world.terrain.DetachedFeatureWorld;
 import com.irythill.rwg3.world.terrain.GroundSurface;
@@ -424,6 +426,16 @@ public final class DecorationPlanner {
         }
 
         @Override
+        public Boundary boundaryAt(int x, int z) {
+            return surface.boundaryAt(x, z);
+        }
+
+        @Override
+        public double borderDistance(int x, int z) {
+            return surface.borderDistance(x, z, variant);
+        }
+
+        @Override
         public int elevationAt(int x, int z) {
             GroundSurface ground = terrain.apply(x, z);
             return matches(ground) ? ground.elevation : Integer.MIN_VALUE;
@@ -470,7 +482,9 @@ public final class DecorationPlanner {
         }
 
         private void place(StructuralFeature feature, int x, int y, int z) {
-            feature.generate(new RecipeRegion(x, y, z, structures, edits, RWG2_TREE_VERTICAL), random, x, y, z);
+            var region = new RecipeRegion(x, y, z, structures, edits, RWG2_TREE_VERTICAL);
+            if (feature instanceof BlobFeature boulder) boulder.generate(region, random, x, y, z, variant);
+            else feature.generate(region, random, x, y, z);
         }
     }
 
@@ -484,7 +498,7 @@ public final class DecorationPlanner {
             if (placed >= 0) return placed == 1;
         }
         return variant.points()
-            .generate(channel, region, random, x, y, z, variant.treeMaterials());
+            .generate(channel, region, random, x, y, z, variant);
     }
 
     private static long key(int x, int z) {

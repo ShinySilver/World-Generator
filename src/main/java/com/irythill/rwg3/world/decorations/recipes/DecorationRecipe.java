@@ -6,6 +6,7 @@ import com.github.bsideup.jabel.Desugar;
 import com.irythill.rwg3.utils.PeriodicNoise;
 import com.irythill.rwg3.world.decorations.features.DetachedFeature;
 import com.irythill.rwg3.world.decorations.features.StructuralFeature;
+import com.irythill.rwg3.world.hexgrid.HexBiomePlacement.Boundary;
 
 @FunctionalInterface
 public interface DecorationRecipe {
@@ -31,6 +32,10 @@ public interface DecorationRecipe {
         void surface(int attempts, int margin, int ceiling, StructuralFeature feature);
 
         int elevationAt(int x, int z);
+
+        double borderDistance(int x, int z);
+
+        Boundary boundaryAt(int x, int z);
 
         void detachedAt(int x, int y, int z, Random random, DetachedFeature feature);
 

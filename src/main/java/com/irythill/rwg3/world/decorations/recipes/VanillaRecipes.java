@@ -63,8 +63,8 @@ public final class VanillaRecipes {
             z) -> patch(region, rng, x, rng.nextInt(y + 32), z, Blocks.double_plant, metadata, 64);
     }
 
-    private static boolean patch(DetachedGenerationRegion region, Random rng, int x, int y, int z, Block plant,
-        int metadata, int attempts) {
+    static boolean patch(DetachedGenerationRegion region, Random rng, int x, int y, int z, Block plant, int metadata,
+        int attempts) {
         boolean doubled = plant == Blocks.double_plant;
         var biome = region.getBiome(x, z);
         boolean placed = false;

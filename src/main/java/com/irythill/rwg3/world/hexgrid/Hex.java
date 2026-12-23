@@ -13,6 +13,7 @@ public final class Hex {
 
     // Tectonic simulation
     public int plateId;
+    public int continentSeed = -1;
     public boolean oceanic;
     public Vec2 velocity = Vec2.ZERO;
     public double convergence;
@@ -24,9 +25,9 @@ public final class Hex {
     public double humidityPercent;
 
     // Biome family placement
-    public BiomeFamily dominantBiomeFamily;
-    public float[] biomeFamilyWeights;
-    public int terrainBiomeFamilyGroup;
+    public ClimateProfile dominantClimateProfile;
+    public float[] climateProfileWeights;
+    public int terrainClimateProfileGroup;
 
     public Hex copy() {
         Hex copy = new Hex();
@@ -34,6 +35,7 @@ public final class Hex {
         copy.terrainRegionId = terrainRegionId;
         copy.terrainRegionKind = terrainRegionKind;
         copy.plateId = plateId;
+        copy.continentSeed = continentSeed;
         copy.oceanic = oceanic;
         copy.velocity = velocity;
         copy.convergence = convergence;
@@ -41,9 +43,9 @@ public final class Hex {
         copy.temperatureCelsius = temperatureCelsius;
         copy.wind = wind;
         copy.humidityPercent = humidityPercent;
-        copy.dominantBiomeFamily = dominantBiomeFamily;
-        copy.biomeFamilyWeights = biomeFamilyWeights == null ? null : biomeFamilyWeights.clone();
-        copy.terrainBiomeFamilyGroup = terrainBiomeFamilyGroup;
+        copy.dominantClimateProfile = dominantClimateProfile;
+        copy.climateProfileWeights = climateProfileWeights == null ? null : climateProfileWeights.clone();
+        copy.terrainClimateProfileGroup = terrainClimateProfileGroup;
         return copy;
     }
 }

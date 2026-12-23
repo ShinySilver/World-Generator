@@ -9,6 +9,7 @@ import net.minecraft.world.biome.BiomeGenBase;
 import net.minecraft.world.biome.WorldChunkManager;
 
 import com.irythill.rwg3.RWG3Mod;
+import com.irythill.rwg3.world.biome.BiomeDemoLayout.Mode;
 import com.irythill.rwg3.world.hexgrid.WorldGenerator;
 import com.irythill.rwg3.world.terrain.SurfaceSampler;
 
@@ -18,10 +19,10 @@ public final class RwgBiomeManager extends WorldChunkManager {
     private static final boolean PROFILE = Boolean.getBoolean("rwg3.profileGeneration");
 
     private final long seed;
-    private final boolean demo;
+    private final Mode demo;
     private volatile SurfaceSampler sampler;
 
-    public RwgBiomeManager(long seed, boolean demo) {
+    public RwgBiomeManager(long seed, Mode demo) {
         this.seed = seed;
         this.demo = demo;
     }
@@ -32,9 +33,9 @@ public final class RwgBiomeManager extends WorldChunkManager {
         synchronized (this) {
             if (sampler == null) {
                 long started = PROFILE ? System.nanoTime() : 0;
-                sampler = demo ? new SurfaceSampler(seed)
+                sampler = demo != null ? new SurfaceSampler(seed, demo)
                     : new SurfaceSampler(WorldGenerator.generateHeightField(seed));
-                if (PROFILE && !demo)
+                if (PROFILE && demo == null)
                     RWG3Mod.LOG.info("RWG3 world field built in {} ms", (System.nanoTime() - started) / 1_000_000);
             }
             return sampler;

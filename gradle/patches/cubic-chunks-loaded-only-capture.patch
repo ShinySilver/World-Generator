@@ -1,0 +1,125 @@
+diff --git a/src/main/java/com/cardinalstar/cubicchunks/server/chunkio/CubeLoaderServer.java b/src/main/java/com/cardinalstar/cubicchunks/server/chunkio/CubeLoaderServer.java
+--- a/src/main/java/com/cardinalstar/cubicchunks/server/chunkio/CubeLoaderServer.java
++++ b/src/main/java/com/cardinalstar/cubicchunks/server/chunkio/CubeLoaderServer.java
+@@ -39,7 +39,6 @@
+ import com.cardinalstar.cubicchunks.world.column.EmptyColumn;
+ import com.cardinalstar.cubicchunks.world.core.IColumnInternal;
+ import com.cardinalstar.cubicchunks.world.cube.BlankCube;
+-import com.cardinalstar.cubicchunks.world.cube.BoundaryCube;
+ import com.cardinalstar.cubicchunks.world.cube.Cube;
+ 
+ import it.unimi.dsi.fastutil.Pair;
+@@ -203,8 +202,13 @@
+         return cube;
+     }
+ 
++    boolean isOutsideBuildRange(int y) {
++        return y < minCube || y > maxCube;
++    }
++
+     @Override
+     public boolean cubeExists(int x, int y, int z) {
++        if (isOutsideBuildRange(y)) return false;
+         if (getLoadedCube(x, y, z) != null) return true;
+ 
+         return cubeIO.cubeExists(new CubePos(x, y, z));
+@@ -212,6 +216,7 @@
+ 
+     @Override
+     public Cube getCube(int x, int y, int z, Requirement effort) {
++        if (isOutsideBuildRange(y)) return null;
+         if (cache != null) {
+             Cube cube = cache.get(x, y, z);
+ 
+@@ -569,8 +574,7 @@
+         None,
+         Disk,
+         Generated,
+-        GeneratedSideEffect,
+-        Boundary
++        GeneratedSideEffect
+     }
+ 
+     private class ColumnInfo implements XZAddressable {
+@@ -733,10 +737,6 @@
+         }
+ 
+         public boolean initialize(Requirement effort) throws IOException {
+-            if (pos.getY() < minCube || pos.getY() > maxCube) {
+-                return loadBoundaryCube(effort);
+-            }
+-
+             if (effort == Requirement.GET_CACHED) {
+                 return cube != null;
+             }
+@@ -763,28 +763,6 @@
+             // We may have loaded a cube, but it wasn't to the required initialization level
+             // Do some more work on it, to whatever level is required
+             return generate(requestedInitLevel);
+-        }
+-
+-        private boolean loadBoundaryCube(Requirement effort) {
+-            // Boundary cubes are synthetic, so a new neighbor may not have a saved column yet.
+-            ensureColumn(effort.contains(Requirement.GENERATE) ? Requirement.GENERATE : Requirement.LOAD);
+-
+-            // ensureColumn() may post a column-load event whose handler requests this boundary cube recursively. In
+-            // that case the nested request has already created and inserted it; constructing another one here would
+-            // make CubeMap reject the duplicate.
+-            if (this.cube != null || this.source != ObjectSource.None) {
+-                return this.cube != null;
+-            }
+-
+-            if (this.column == null) {
+-                return false;
+-            }
+-
+-            this.cube = new BoundaryCube(this.column.column, this.getY());
+-            this.cube.setMeta(CUBE_INFO, this);
+-            this.source = ObjectSource.Boundary;
+-            onCubeLoaded();
+-            return true;
+         }
+ 
+         private boolean loadNBT() {
+diff --git a/src/main/java/com/cardinalstar/cubicchunks/server/CubeProviderServer.java b/src/main/java/com/cardinalstar/cubicchunks/server/CubeProviderServer.java
+--- a/src/main/java/com/cardinalstar/cubicchunks/server/CubeProviderServer.java
++++ b/src/main/java/com/cardinalstar/cubicchunks/server/CubeProviderServer.java
+@@ -73,6 +73,7 @@
+ import com.cardinalstar.cubicchunks.util.XZAddressable;
+ import com.cardinalstar.cubicchunks.world.api.ICubeProviderServer;
+ import com.cardinalstar.cubicchunks.world.column.EmptyColumn;
++import com.cardinalstar.cubicchunks.world.ICubicWorld;
+ import com.cardinalstar.cubicchunks.world.cube.BlankCube;
+ import com.cardinalstar.cubicchunks.world.cube.Cube;
+ import com.cardinalstar.cubicchunks.world.cube.ICubeProviderInternal;
+@@ -385,6 +386,12 @@
+                     continue;
+                 }
+ 
++                if (request.getY() < (((ICubicWorld) worldServer).getMinHeight() >> 4)
++                    || request.getY() > ((((ICubicWorld) worldServer).getMaxHeight() - 1) >> 4)) {
++                    notifyPlayerRequestCompleted(request);
++                    continue;
++                }
++
+                 if (request.provenance == EagerLoadProvenance.PLAYER_VIEW && request.effort == Requirement.GENERATE
+                     && worldGenerator instanceof ISpeculativeCubeGenerator speculative) {
+                     SpeculativeCubeHint hint = speculative
+@@ -635,7 +642,7 @@
+     }
+ 
+     private static ColumnIntervalManifest.State stateAt(ColumnIntervalManifest base, Chunk column, int cubeY) {
+-        ICube cube = ((IColumn) column).getCube(cubeY);
++        ICube cube = ((IColumn) column).getLoadedCube(cubeY);
+         if (cube != null && cube.isInitializedToLevel(CubeInitLevel.Generated))
+             return ColumnIntervalManifest.State.PRESENT;
+         ColumnIntervalManifest.Interval interval = base.at(cubeY);
+@@ -662,7 +669,7 @@
+             if (interval.getState() == ColumnIntervalManifest.State.PROVEN_EMPTY
+                 || interval.getState() == ColumnIntervalManifest.State.STRUCTURALLY_CULLED) continue;
+             for (int cubeY = interval.getMinCubeY(); cubeY <= interval.getMaxCubeY(); cubeY++) {
+-                ICube candidate = ((IColumn) column).getCube(cubeY);
++                ICube candidate = ((IColumn) column).getLoadedCube(cubeY);
+                 if (!(candidate instanceof Cube cube)
+                     || !cube.isInitializedToLevel(CubeInitLevel.Generated)
+                     || !cube.isFullyPopulated()

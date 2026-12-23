@@ -38,7 +38,14 @@ final class PreviewStage {
         for (StepDefinition step : steps) {
             PreviewStage stage = switch (step.id) {
                 case "plates" -> new PreviewStage(step, PreviewDecorations::plates, null, null, null, false);
-                case "continental-plates", "merged-plates" -> new PreviewStage(
+                case "continent-seeds", "continent-growth", "continent-merging", "continent-separation", "continental-plates" -> new PreviewStage(
+                    step,
+                    PreviewDecorations::continents,
+                    null,
+                    null,
+                    null,
+                    false);
+                case "merged-plates" -> new PreviewStage(
                     step,
                     PreviewDecorations::oceanicPlates,
                     null,
@@ -52,7 +59,7 @@ final class PreviewStage {
                     null,
                     null,
                     false);
-                case "base-height", "height-redistribution" -> new PreviewStage(
+                case "base-height" -> new PreviewStage(
                     step,
                     PreviewDecorations::hexHeight,
                     null,
@@ -73,7 +80,7 @@ final class PreviewStage {
                     PreviewDecorations::climateTooltip,
                     null,
                     false);
-                case "biome-families" -> new PreviewStage(
+                case "climate-profiles" -> new PreviewStage(
                     step,
                     PreviewDecorations::biomeFamily,
                     null,
@@ -87,12 +94,12 @@ final class PreviewStage {
                     PreviewDecorations::terrainBiomeFamilyTooltip,
                     hex -> hex.terrainRegionId,
                     true);
-                case "terrain-biome-families" -> new PreviewStage(
+                case "terrain-climate-profiles" -> new PreviewStage(
                     step,
                     PreviewDecorations::biomeFamily,
                     null,
                     PreviewDecorations::terrainBiomeFamilyTooltip,
-                    hex -> hex.terrainBiomeFamilyGroup,
+                    hex -> hex.terrainClimateProfileGroup,
                     true);
                 default -> throw new IllegalArgumentException("Unknown preview stage " + step.id);
             };

@@ -2,10 +2,10 @@ package com.irythill.rwg3.world.hexgrid.steps;
 
 import java.util.ArrayList;
 import java.util.Collections;
-import java.util.HashSet;
 import java.util.List;
 import java.util.Random;
 import java.util.Set;
+import java.util.TreeSet;
 
 import com.irythill.rwg3.world.hexgrid.World;
 import com.irythill.rwg3.world.hexgrid.WorldGenerator.Plate;
@@ -52,14 +52,15 @@ public final class MergePlatesStep implements IGenerationStep {
     private static List<Integer> candidates(World world, int plate, List<Set<Integer>> adjacency, int[] groupOf,
         boolean[] protectedSeeds) {
         List<Integer> result = new ArrayList<>();
-        boolean oceanic = world.plates.get(plate - 1).oceanic;
+        Plate source = world.plates.get(plate - 1);
         for (int neighbor : adjacency.get(plate)) {
-            if (world.plates.get(neighbor - 1).oceanic != oceanic) continue;
+            Plate adjacent = world.plates.get(neighbor - 1);
+            if (adjacent.oceanic != source.oceanic) continue;
+            if (!source.oceanic && adjacent.continentSeed != source.continentSeed) continue;
             if (groupOf[neighbor] != 0) continue;
             if (protectedSeeds[plate] && protectedSeeds[neighbor]) continue;
             result.add(neighbor);
         }
-        Collections.sort(result);
         return result;
     }
 
@@ -103,12 +104,10 @@ public final class MergePlatesStep implements IGenerationStep {
             world.grid.get(coordinate).plateId = groupOf[old];
         }
         for (int blob = 0; blob < world.continentSeedPlateIds.length; blob++) {
-            int group = groupOf[world.continentSeedPlateIds[blob]];
-            world.continentSeedPlateIds[blob] = group;
-            world.plates.get(group - 1).continentSeed = blob;
+            world.continentSeedPlateIds[blob] = groupOf[world.continentSeedPlateIds[blob]];
         }
         recomputeCenters(world);
-        recomputeContinentCounts(world);
+        ContinentalPlatesStep.publish(world);
     }
 
     private static int maximumIndex(int[] values) {
@@ -133,15 +132,9 @@ public final class MergePlatesStep implements IGenerationStep {
             world.plates.get(id - 1).center = world.grid.wrap(new Vec2(sumX[id] / count[id], sumY[id] / count[id]));
     }
 
-    private static void recomputeContinentCounts(World world) {
-        for (int blob = 0; blob < world.continentPlateCounts.length; blob++) world.continentPlateCounts[blob] = 0;
-        for (Plate plate : world.plates)
-            if (!plate.oceanic && plate.continentSeed >= 0) world.continentPlateCounts[plate.continentSeed]++;
-    }
-
-    private static List<Set<Integer>> plateAdjacency(World world, int count) {
+    static List<Set<Integer>> plateAdjacency(World world, int count) {
         List<Set<Integer>> result = new ArrayList<>(count + 1);
-        for (int id = 0; id <= count; id++) result.add(new HashSet<>());
+        for (int id = 0; id <= count; id++) result.add(new TreeSet<>());
         for (AxialCoordinate coordinate : world.grid.coordinates) {
             int plate = world.grid.get(coordinate).plateId;
             for (int direction = 0; direction < 6; direction++) {

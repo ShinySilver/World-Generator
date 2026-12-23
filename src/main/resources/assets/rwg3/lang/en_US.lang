@@ -1,5 +1,10 @@
 generator.RWG3=RWG3
 generator.RWG3BiomeDemo=RWG3 biome demo
+generator.RWG3HotBiomeDemo=RWG3 hot climate migration pool
+generator.RWG3DeserticPool=RWG3 updated hot biome showcase
+
+tile.rwg3.yellow_concrete.name=Yellow Concrete
+tile.rwg3.black_concrete.name=Black Concrete
 
 rwg3.compass.climate.hot=Hot
 rwg3.compass.climate.jungle=Jungle

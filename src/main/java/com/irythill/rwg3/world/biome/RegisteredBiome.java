@@ -1,7 +1,5 @@
 package com.irythill.rwg3.world.biome;
 
-import static com.irythill.rwg3.world.biome.BiomeCatalog.Surface.*;
-
 import java.util.List;
 
 import net.minecraft.entity.EnumCreatureType;
@@ -30,9 +28,10 @@ final class RegisteredBiome extends BiomeGenBase {
         topBlock = source.topBlock;
         fillerBlock = source.fillerBlock;
         field_150604_aj = source.field_150604_aj;
-        if (surface == SAND || surface == RED_SAND || surface == MESA) {
+        int sandMetadata = surface.sandMetadata();
+        if (sandMetadata >= 0) {
             topBlock = fillerBlock = Blocks.sand;
-            field_150604_aj = surface == SAND ? 0 : 1;
+            field_150604_aj = sandMetadata;
         }
     }
 

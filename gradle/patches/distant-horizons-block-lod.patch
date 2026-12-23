@@ -65,48 +65,6 @@ index 471f31c49..31add5d82 100644
  						
  						vbo.unbind();
  						vbo.getQuadIBO().unbind();
-diff --git a/dh/common/src/main/java/com/seibel/distanthorizons/common/wrappers/chunk/ChunkWrapper.java b/dh/common/src/main/java/com/seibel/distanthorizons/common/wrappers/chunk/ChunkWrapper.java
-index 672dd1d11..576a49d69 100644
---- a/dh/common/src/main/java/com/seibel/distanthorizons/common/wrappers/chunk/ChunkWrapper.java
-+++ b/dh/common/src/main/java/com/seibel/distanthorizons/common/wrappers/chunk/ChunkWrapper.java
-@@ -38,6 +38,7 @@ import net.minecraft.world.biome.BiomeGenBase;
- import net.minecraft.world.chunk.Chunk;
- import com.seibel.distanthorizons.common.backports.FakeBlockState;
- import com.cardinalstar.cubicchunks.api.CCAPI;
-+import com.cardinalstar.cubicchunks.api.world.LodSource;
- import com.cardinalstar.cubicchunks.api.world.StableColumnSnapshot;
- import com.cardinalstar.cubicchunks.api.worldgen.DecorationDetail;
- import com.cardinalstar.cubicchunks.api.IColumn;
-@@ -222,7 +223,8 @@ public class ChunkWrapper implements IChunkWrapper
- 		if (!(chunk instanceof IColumn) || chunk.worldObj == null || chunk.worldObj.isRemote) return null;
- 		try
- 		{
--			return CCAPI.snapshotStableColumn(chunk.worldObj, chunk.xPosition, chunk.zPosition, -64, 127);
-+			LodSource source = CCAPI.getLodSource(chunk.worldObj);
-+			return source == null ? null : source.captureLoadedColumn(chunk.xPosition, chunk.zPosition, -64, 127);
- 		}
- 		catch (RuntimeException ignored)
- 		{
-@@ -247,7 +249,8 @@ public class ChunkWrapper implements IChunkWrapper
- 		if (!(chunk instanceof IColumn) || chunk.worldObj == null || chunk.worldObj.isRemote) return null;
- 		try
- 		{
--			return CCAPI.describeColumnIntervals(chunk.worldObj, chunk.xPosition, chunk.zPosition, -64, 127);
-+			LodSource source = CCAPI.getLodSource(chunk.worldObj);
-+			return source == null ? null : source.describeColumnIntervals(chunk.xPosition, chunk.zPosition, -64, 127);
- 		}
- 		catch (RuntimeException ignored)
- 		{
-@@ -260,7 +263,8 @@ public class ChunkWrapper implements IChunkWrapper
- 		if (!(chunk instanceof IColumn) || chunk.worldObj == null || chunk.worldObj.isRemote) return null;
- 		try
- 		{
--			return CCAPI.generateSpeculativeColumn(chunk.worldObj, chunk.xPosition, chunk.zPosition,
-+			LodSource source = CCAPI.getLodSource(chunk.worldObj);
-+			return source == null ? null : source.previewChunkColumns(chunk.xPosition, chunk.zPosition,
- 					wrappedLevel.getMinHeight(), 2047, DecorationDetail.STRUCTURAL);
- 		}
- 		catch (RuntimeException ignored)
 diff --git a/dh/common/src/main/java/com/seibel/distanthorizons/common/wrappers/world/ClientLevelWrapper.java b/dh/common/src/main/java/com/seibel/distanthorizons/common/wrappers/world/ClientLevelWrapper.java
 index 415a88ee0..b1cb0c4fb 100644
 --- a/dh/common/src/main/java/com/seibel/distanthorizons/common/wrappers/world/ClientLevelWrapper.java
@@ -539,10 +497,9 @@ index 09c9e5e1a..2b936d6f7 100644
  		this.y = y;
  		this.z = z;
 diff --git a/dh/coreSubProjects/core/src/main/java/com/seibel/distanthorizons/core/dataObjects/render/bufferBuilding/ColumnBox.java b/dh/coreSubProjects/core/src/main/java/com/seibel/distanthorizons/core/dataObjects/render/bufferBuilding/ColumnBox.java
-index 19f05a415..6415102e7 100644
 --- a/dh/coreSubProjects/core/src/main/java/com/seibel/distanthorizons/core/dataObjects/render/bufferBuilding/ColumnBox.java
 +++ b/dh/coreSubProjects/core/src/main/java/com/seibel/distanthorizons/core/dataObjects/render/bufferBuilding/ColumnBox.java
-@@ -42,6 +42,9 @@ public class ColumnBox
+@@ -42,6 +42,9 @@
  {
  	private static final IMinecraftRenderWrapper MC_RENDER = SingletonInjector.INSTANCE.get(IMinecraftRenderWrapper.class);
  	
@@ -552,10 +509,121 @@ index 19f05a415..6415102e7 100644
  	/** 
  	 * if the skylight has this value that means
  	 * that block position is covered/occluded by an adjacent block/column.
-@@ -268,6 +271,13 @@ public class ColumnBox
+@@ -81,16 +84,8 @@
+ 		boolean isTopTransparent = RenderDataPointUtil.getAlpha(topData) < 255 && transparencyEnabled;
+ 		boolean isBottomTransparent = RenderDataPointUtil.getAlpha(bottomData) < 255 && transparencyEnabled;
+ 		
+-		// defaulting to a value far below what we can normally render means we
+-		// don't need to have an additional "is cave culling enabled" check
+-		int caveCullingMaxY = Integer.MIN_VALUE;
+-		if (Config.Client.Advanced.Graphics.Culling.enableCaveCulling.get())
+-		{
+-			caveCullingMaxY = Config.Client.Advanced.Graphics.Culling.caveCullingHeight.get() - clientLevelWrapper.getMinHeight();
+-		}
+-		
+-		
+-		
++		int sectionWidth = blockWidth * ColumnRenderSource.WIDTH;
++
+ 		// if there isn't any data below this LOD, make this LOD's color opaque to prevent seeing void through transparent blocks
+ 		// Note: this LOD should still be considered transparent for this method's checks, otherwise rendering bugs may occur
+ 		if (!RenderDataPointUtil.doesDataPointExist(bottomData))
+@@ -155,10 +150,11 @@
+ 			ColumnRenderView adjCol = adjData[EDhDirection.NORTH.compassIndex];
+ 			boolean adjSameDetailLevel = isAdjDataSameDetailLevel[EDhDirection.NORTH.compassIndex];
+ 			// if the adjacent column is null that generally means the adjacent area hasn't been generated yet
++			boolean onBorder = minZ == 0;
+ 			if (adjCol == null)
+ 			{
+-				// Add an adjacent face if this is opaque face or transparent over the void.
+-				if (!isTransparent || overVoid)
++				// Keep the transparent-over-void case and opaque faces inside the section.
++				if (isTransparent ? overVoid : !onBorder)
+ 				{
+ 					builder.addQuadAdj(
+ 						EDhDirection.NORTH, 
+@@ -173,7 +169,7 @@
+ 				makeAdjVerticalQuad(
+ 					builder, phantomArrayCheckout, clientLevelWrapper,
+ 					adjCol, faceTileIdsByDirectionOrdinal,
+-					adjSameDetailLevel, caveCullingMaxY, EDhDirection.NORTH, 
++					adjSameDetailLevel, onBorder, isTransparent, EDhDirection.NORTH,
+ 					minX, minY, minZ, blockWidth, yHeight,
+ 					color, irisBlockMaterialId, blockLight);
+ 			}
+@@ -183,9 +179,10 @@
+ 		{
+ 			ColumnRenderView adjCol = adjData[EDhDirection.SOUTH.compassIndex];
+ 			boolean adjSameDetailLevel = isAdjDataSameDetailLevel[EDhDirection.SOUTH.compassIndex];
++			boolean onBorder = maxZ == sectionWidth;
+ 			if (adjCol == null)
+ 			{
+-				if (!isTransparent || overVoid)
++				if (isTransparent ? overVoid : !onBorder)
+ 				{
+ 					builder.addQuadAdj(
+ 						EDhDirection.SOUTH, 
+@@ -200,7 +197,7 @@
+ 				makeAdjVerticalQuad(
+ 					builder, phantomArrayCheckout, clientLevelWrapper,
+ 					adjCol, faceTileIdsByDirectionOrdinal,
+-					adjSameDetailLevel, caveCullingMaxY, EDhDirection.SOUTH,
++					adjSameDetailLevel, onBorder, isTransparent, EDhDirection.SOUTH,
+ 					minX, minY, maxZ, blockWidth, yHeight,
+ 					color, irisBlockMaterialId, blockLight);
+ 			}
+@@ -210,9 +207,10 @@
+ 		{
+ 			ColumnRenderView adjCol = adjData[EDhDirection.WEST.compassIndex];
+ 			boolean adjSameDetailLevel = isAdjDataSameDetailLevel[EDhDirection.WEST.compassIndex];
++			boolean onBorder = minX == 0;
+ 			if (adjCol == null)
+ 			{
+-				if (!isTransparent || overVoid)
++				if (isTransparent ? overVoid : !onBorder)
+ 				{
+ 					builder.addQuadAdj(
+ 						EDhDirection.WEST, 
+@@ -227,7 +225,7 @@
+ 				makeAdjVerticalQuad(
+ 					builder, phantomArrayCheckout, clientLevelWrapper,
+ 					adjCol, faceTileIdsByDirectionOrdinal,
+-					adjSameDetailLevel, caveCullingMaxY, EDhDirection.WEST, 
++					adjSameDetailLevel, onBorder, isTransparent, EDhDirection.WEST,
+ 					minX, minY, minZ, blockWidth, yHeight,
+ 					color, irisBlockMaterialId, blockLight);
+ 			}
+@@ -237,9 +235,10 @@
+ 		{
+ 			ColumnRenderView adjCol = adjData[EDhDirection.EAST.compassIndex];
+ 			boolean adjSameDetailLevel = isAdjDataSameDetailLevel[EDhDirection.EAST.compassIndex];
++			boolean onBorder = maxX == sectionWidth;
+ 			if (adjCol == null)
+ 			{
+-				if (!isTransparent || overVoid)
++				if (isTransparent ? overVoid : !onBorder)
+ 				{
+ 					builder.addQuadAdj(
+ 						EDhDirection.EAST, 
+@@ -254,7 +253,7 @@
+ 				makeAdjVerticalQuad(
+ 					builder, phantomArrayCheckout, clientLevelWrapper,
+ 					adjCol, faceTileIdsByDirectionOrdinal,
+-					adjSameDetailLevel, caveCullingMaxY, EDhDirection.EAST, 
++					adjSameDetailLevel, onBorder, isTransparent, EDhDirection.EAST,
+ 					maxX, minY, minZ, blockWidth, yHeight,
+ 					color, irisBlockMaterialId, blockLight);
+ 			}
+@@ -264,38 +263,37 @@
+ 	private static void makeAdjVerticalQuad(
+ 		LodQuadBuilder builder, PhantomArrayListCheckout phantomArrayCheckout, IClientLevelWrapper clientLevelWrapper,
+ 		@NotNull ColumnRenderView adjColumnView, short @Nullable [] faceTileIdsByDirectionOrdinal,
+-		boolean adjacentIsSameDetailLevel, int caveCullingMaxY, EDhDirection direction,
++		boolean adjacentIsSameDetailLevel, boolean onBorder, boolean isTransparent, EDhDirection direction,
  		short x, short yMin, short z, short horizontalBlockWidth, short ySize,
  		int color, byte irisBlockMaterialId, byte blockLight)
  	{
+-		// pooled arrays
 +		int sectionWidth = horizontalBlockWidth * ColumnRenderSource.WIDTH;
 +		if (PACKED_SIDE_CULL && adjacentIsSameDetailLevel && x > 0 && x < sectionWidth
 +			&& z > 0 && z < sectionWidth && isFullyCovered(adjColumnView, yMin, yMin + ySize))
@@ -563,10 +631,105 @@ index 19f05a415..6415102e7 100644
 +			return;
 +		}
 +
- 		// pooled arrays
++		color = ColorUtil.applyShade(color, clientLevelWrapper.getShade(direction));
++
++		if (adjColumnView.size == 0
++			|| RenderDataPointUtil.hasZeroHeight(adjColumnView.get(0)))
++		{
++			// A stored void/air span is known exposure. Missing edge data can leave the section open.
++			if (onBorder && !isTransparent && (adjColumnView.size == 0 || !RenderDataPointUtil.doesDataPointExist(adjColumnView.getVoid())))
++			{
++				return;
++			}
++			builder.addQuadAdj(
++				direction, x, yMin, z, horizontalBlockWidth, ySize,
++				color, tryGetTextureId(faceTileIdsByDirectionOrdinal, direction),
++				irisBlockMaterialId, LodUtil.MAX_MC_LIGHT, blockLight);
++			return;
++		}
++
  		LongArrayList segments = phantomArrayCheckout.getLongArray(0, 0);
  		LongArrayList newSegments = phantomArrayCheckout.getLongArray(1, 0);
-@@ -443,6 +453,49 @@ public class ColumnBox
+-		
+-		
+-		
+-		//==================//
+-		// create face with //
+-		// no adjacent data //
+-		//==================//
+-		
+-		color = ColorUtil.applyShade(color, clientLevelWrapper.getShade(direction));
+-		
+-		if (adjColumnView.size == 0
+-			|| RenderDataPointUtil.hasZeroHeight(adjColumnView.get(0)))
+-		{
+-			builder.addQuadAdj(
+-				direction, 
+-				x, yMin, z, 
+-				horizontalBlockWidth, ySize, 
+-				color, tryGetTextureId(faceTileIdsByDirectionOrdinal, direction),
+-				irisBlockMaterialId, 
+-				LodUtil.MAX_MC_LIGHT, blockLight);
+-			return;
+-		}
+-		
+-		
+-		
++
+ 		//=================================//
+ 		// determine face visibility/light //
+ 		//=================================//
+@@ -358,47 +356,8 @@
+ 				&& transparencyEnabled;
+ 			
+ 			byte adjSkyLight = RenderDataPointUtil.getLightSky(adjPoint);
+-			byte lightToApply;
+-			
+-			if (!adjTransparent)
+-			{
+-				// Adjacent is opaque
+-				
+-				// The following logic is done to provide a little bit of overdraw to
+-				// prevent holes when low detail LODs are replaced by higher-detail ones
+-				// when moving.
+-				// If not done higher quality LODs can cause holes due to not 
+-				// covering the whole face like the lower detail LODs they replaced,
+-				// while still culling most LODs that are covered by other blocks.
+-				
+-				boolean onBorder = 
+-					(direction == EDhDirection.WEST && x == 0)
+-					|| (direction == EDhDirection.NORTH && z == 0)
+-					|| (direction == EDhDirection.EAST && x == ((horizontalBlockWidth) * (ColumnRenderSource.WIDTH)))
+-					|| (direction == EDhDirection.SOUTH && z == ((horizontalBlockWidth) * (ColumnRenderSource.WIDTH)));
+-				
+-				boolean isLit =
+-					RenderDataPointUtil.getLightSky(adjPoint) != LodUtil.MIN_MC_LIGHT
+-					|| RenderDataPointUtil.getLightBlock(adjPoint) != LodUtil.MIN_MC_LIGHT;
+-				
+-				// render the face if...
+-				boolean useAdjLighting =
+-					// we're on the border... (holes can only happen on LOD borders since faces inside an LOD will always be the same detail level)
+-					onBorder
+-					// ...this face has some sort of lighting... (0 light generally means the face is covered by other blocks)
+-					&& isLit
+-					// ...and is above the culling height
+-					&& RenderDataPointUtil.getYMax(adjPoint) >= caveCullingMaxY;
+-				
+-				lightToApply = useAdjLighting ? adjSkyLight : SKYLIGHT_COVERED;
+-			}
+-			else
+-			{
+-				// Adjacent is transparent, use below light
+-				lightToApply = RenderDataPointUtil.getLightSky(adjBelowPoint);
+-			}
+-			
+-			
++			byte lightToApply = adjTransparent ? RenderDataPointUtil.getLightSky(adjBelowPoint) : SKYLIGHT_COVERED;
++
+ 			// Apply light to the range [adjMinY, adjMaxY)
+ 			applyLightToRangeAndPopulateNewSgements(segments, newSegments, adjMinY, adjMaxY, lightToApply, true);
+ 			{
+@@ -443,6 +402,49 @@
  		}
  	}
  	
@@ -1428,3 +1591,93 @@ index 000000000..d68ea4d06
 +		}
 +	}
 +}
+diff --git a/dh/common/src/main/java/com/seibel/distanthorizons/common/wrappers/chunk/ChunkWrapper.java b/dh/common/src/main/java/com/seibel/distanthorizons/common/wrappers/chunk/ChunkWrapper.java
+index 672dd1d..45f1e67 100644
+--- a/dh/common/src/main/java/com/seibel/distanthorizons/common/wrappers/chunk/ChunkWrapper.java
++++ b/dh/common/src/main/java/com/seibel/distanthorizons/common/wrappers/chunk/ChunkWrapper.java
+@@ -38,9 +38,12 @@ import net.minecraft.world.biome.BiomeGenBase;
+ import net.minecraft.world.chunk.Chunk;
+ import com.seibel.distanthorizons.common.backports.FakeBlockState;
+ import com.cardinalstar.cubicchunks.api.CCAPI;
++import com.cardinalstar.cubicchunks.api.world.LodSource;
+ import com.cardinalstar.cubicchunks.api.world.StableColumnSnapshot;
+ import com.cardinalstar.cubicchunks.api.worldgen.DecorationDetail;
+ import com.cardinalstar.cubicchunks.api.IColumn;
++import com.cardinalstar.cubicchunks.world.ICubicWorld;
++import net.minecraft.init.Blocks;
+ import com.cardinalstar.cubicchunks.api.LoadedColumnSnapshot;
+ import com.cardinalstar.cubicchunks.api.world.ColumnIntervalManifest;
+ import com.cardinalstar.cubicchunks.api.world.LodColumnSnapshot;
+@@ -222,7 +225,10 @@ public class ChunkWrapper implements IChunkWrapper
+ 		if (!(chunk instanceof IColumn) || chunk.worldObj == null || chunk.worldObj.isRemote) return null;
+ 		try
+ 		{
+-			return CCAPI.snapshotStableColumn(chunk.worldObj, chunk.xPosition, chunk.zPosition, -64, 127);
++			LodSource source = CCAPI.getLodSource(chunk.worldObj);
++			ICubicWorld world = (ICubicWorld) chunk.worldObj;
++			return source == null ? null : source.captureLoadedColumn(chunk.xPosition, chunk.zPosition,
++					Math.max(-64, world.getMinHeight() >> 4), Math.min(127, (world.getMaxHeight() - 1) >> 4));
+ 		}
+ 		catch (RuntimeException ignored)
+ 		{
+@@ -247,7 +253,10 @@ public class ChunkWrapper implements IChunkWrapper
+ 		if (!(chunk instanceof IColumn) || chunk.worldObj == null || chunk.worldObj.isRemote) return null;
+ 		try
+ 		{
+-			return CCAPI.describeColumnIntervals(chunk.worldObj, chunk.xPosition, chunk.zPosition, -64, 127);
++			LodSource source = CCAPI.getLodSource(chunk.worldObj);
++			ICubicWorld world = (ICubicWorld) chunk.worldObj;
++			return source == null ? null : source.describeColumnIntervals(chunk.xPosition, chunk.zPosition,
++					Math.max(-64, world.getMinHeight() >> 4), Math.min(127, (world.getMaxHeight() - 1) >> 4));
+ 		}
+ 		catch (RuntimeException ignored)
+ 		{
+@@ -260,8 +269,9 @@ public class ChunkWrapper implements IChunkWrapper
+ 		if (!(chunk instanceof IColumn) || chunk.worldObj == null || chunk.worldObj.isRemote) return null;
+ 		try
+ 		{
+-			return CCAPI.generateSpeculativeColumn(chunk.worldObj, chunk.xPosition, chunk.zPosition,
+-					wrappedLevel.getMinHeight(), 2047, DecorationDetail.STRUCTURAL);
++			LodSource source = CCAPI.getLodSource(chunk.worldObj);
++			return source == null ? null : source.previewChunkColumns(chunk.xPosition, chunk.zPosition,
++					wrappedLevel.getMinHeight(), Math.min(2047, ((ICubicWorld) chunk.worldObj).getMaxHeight() - 1), DecorationDetail.STRUCTURAL);
+ 		}
+ 		catch (RuntimeException ignored)
+ 		{
+@@ -748,6 +758,8 @@ public class ChunkWrapper implements IChunkWrapper
+ 				final int meta = this.cubicLodSnapshot.getMetadata(relX, relY, relZ);
+ 				return BlockStateWrapper.fromBlockState(block, meta, this.wrappedLevel);
+ 			}
++			if (CCAPI.getLodSource(this.chunk.worldObj) != null)
++				return BlockStateWrapper.fromBlockState(Blocks.air, 0, this.wrappedLevel);
+ 			final Block block = this.chunk.getBlock(relX, relY, relZ);
+ 			final int meta = this.chunk.getBlockMetadata(relX, relY, relZ);
+ 			return BlockStateWrapper.fromBlockState(block, meta, this.wrappedLevel);
+@@ -812,6 +824,8 @@ public class ChunkWrapper implements IChunkWrapper
+ 				final int meta = this.cubicLodSnapshot.getMetadata(relX, relY, relZ);
+ 				return BlockStateWrapper.fromBlockState(block, meta, this.wrappedLevel, guess);
+ 			}
++			if (CCAPI.getLodSource(this.chunk.worldObj) != null)
++				return BlockStateWrapper.fromBlockState(Blocks.air, 0, this.wrappedLevel, guess);
+ 			final Block block = this.chunk.getBlock(relX, relY, relZ);
+ 			final int meta = this.chunk.getBlockMetadata(relX, relY, relZ);
+ 			return BlockStateWrapper.fromBlockState(block, meta, this.wrappedLevel, guess);
+diff --git a/dh/forge17/src/main/java/com/seibel/distanthorizons/forge17/ForgeServerProxy.java b/dh/forge17/src/main/java/com/seibel/distanthorizons/forge17/ForgeServerProxy.java
+index d726fd4..657ce0b 100644
+--- a/dh/forge17/src/main/java/com/seibel/distanthorizons/forge17/ForgeServerProxy.java
++++ b/dh/forge17/src/main/java/com/seibel/distanthorizons/forge17/ForgeServerProxy.java
+@@ -118,13 +118,12 @@ public class ForgeServerProxy implements AbstractModInitializer.IEventProxy
+ 		
+ 		Chunk chunk = event.getChunk();
+ 		ILevelWrapper levelWrapper = ProxyUtil.getLevelWrapper(GetEventLevel(event));
+-		ChunkWrapper chunkWrapper = new ChunkWrapper(chunk, levelWrapper);
+ 		// Only handle event if chunk is ready, otherwise drop the update - we'll get it later during save
+ 		if (!chunk.isTerrainPopulated || !chunk.isLightPopulated)
+ 	    {
+ 			return;
+ 		}
+-	    ServerApi.INSTANCE.serverChunkLoadEvent(chunkWrapper, levelWrapper);
++	    ServerApi.INSTANCE.serverChunkLoadEvent(new ChunkWrapper(chunk, levelWrapper), levelWrapper);
+ 	}
+ 
+     @SubscribeEvent

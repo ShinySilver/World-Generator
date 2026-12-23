@@ -26,8 +26,9 @@ import javax.imageio.ImageIO;
 import javax.swing.JComponent;
 import javax.swing.JToolTip;
 
-import com.irythill.rwg3.world.hexgrid.BiomeFamily;
+import com.irythill.rwg3.world.hexgrid.ClimateProfile;
 import com.irythill.rwg3.world.hexgrid.Hex;
+import com.irythill.rwg3.world.hexgrid.HeightField;
 import com.irythill.rwg3.world.hexgrid.World;
 import com.irythill.rwg3.world.hexgrid.hex.AxialCoordinate;
 import com.irythill.rwg3.world.hexgrid.hex.HexGrid;
@@ -46,7 +47,7 @@ public final class PreviewCanvas extends JComponent {
     private static final int OVERVIEW_TREE_ICON_SIZE = 16;
     private static final int OVERVIEW_TREE_STRIDE = 5;
 
-    private static final Map<BiomeFamily, BufferedImage> TREE_ICONS = loadTreeIcons();
+    private static final Map<ClimateProfile, BufferedImage> TREE_ICONS = loadTreeIcons();
 
     private final Map<Integer, BufferedImage> stageImages = new HashMap<>();
     private final Map<Integer, BufferedImage> stageImagesWithTrees = new HashMap<>();
@@ -324,8 +325,8 @@ public final class PreviewCanvas extends JComponent {
     }
 
     static boolean hasTreeIcons(PreviewStage stage) {
-        return "biome-families".equals(stage.id) || "terrain-regions".equals(stage.id)
-            || "terrain-biome-families".equals(stage.id);
+        return "climate-profiles".equals(stage.id) || "terrain-regions".equals(stage.id)
+            || "terrain-climate-profiles".equals(stage.id);
     }
 
     private void drawTreeIcons(Graphics2D g, double scale, int firstX, int lastX, int firstY, int lastY) {
@@ -338,7 +339,7 @@ public final class PreviewCanvas extends JComponent {
                 int x = screenX(tileX * World.WIDTH + point.x, scale) - size / 2;
                 int y = screenY(tileY * World.WIDTH + point.y, scale) - size / 2;
                 if (x + size < 0 || x >= getWidth() || y + size < 0 || y >= getHeight()) continue;
-                BufferedImage icon = treeIcon(grid.get(coordinate).dominantBiomeFamily);
+                BufferedImage icon = treeIcon(grid.get(coordinate).dominantClimateProfile);
                 if (icon != null) g.drawImage(icon, x, y, size, size, null);
             }
         }
@@ -353,7 +354,7 @@ public final class PreviewCanvas extends JComponent {
         int size = OVERVIEW_TREE_ICON_SIZE;
         for (AxialCoordinate coordinate : grid.coordinates) {
             if (coordinate.q % OVERVIEW_TREE_STRIDE != 0 || coordinate.r % OVERVIEW_TREE_STRIDE != 0) continue;
-            BufferedImage icon = treeIcon(grid.get(coordinate).dominantBiomeFamily);
+            BufferedImage icon = treeIcon(grid.get(coordinate).dominantClimateProfile);
             if (icon == null) continue;
             Vec2 point = coordinate.toWorld();
             int x = (int) Math.round(point.x * RASTER_PIXELS_PER_UNIT) - size / 2;
@@ -369,18 +370,18 @@ public final class PreviewCanvas extends JComponent {
         return image;
     }
 
-    static BufferedImage treeIcon(BiomeFamily family) {
+    static BufferedImage treeIcon(ClimateProfile family) {
         return TREE_ICONS.get(family);
     }
 
-    private static Map<BiomeFamily, BufferedImage> loadTreeIcons() {
-        Map<BiomeFamily, BufferedImage> icons = new EnumMap<>(BiomeFamily.class);
+    private static Map<ClimateProfile, BufferedImage> loadTreeIcons() {
+        Map<ClimateProfile, BufferedImage> icons = new EnumMap<>(ClimateProfile.class);
         BufferedImage boreal = loadTreeIcon("boreal");
-        icons.put(BiomeFamily.BOREAL_FOREST, boreal);
-        icons.put(BiomeFamily.SNOWY_BOREAL_FOREST, boreal);
-        icons.put(BiomeFamily.TEMPERATE_FOREST, loadTreeIcon("temperate"));
-        icons.put(BiomeFamily.SAVANNA, loadTreeIcon("savanna"));
-        icons.put(BiomeFamily.JUNGLE, loadTreeIcon("jungle"));
+        icons.put(ClimateProfile.BOREAL_FOREST, boreal);
+        icons.put(ClimateProfile.SNOWY_BOREAL_FOREST, boreal);
+        icons.put(ClimateProfile.TEMPERATE_FOREST, loadTreeIcon("temperate"));
+        icons.put(ClimateProfile.SAVANNA, loadTreeIcon("savanna"));
+        icons.put(ClimateProfile.JUNGLE, loadTreeIcon("jungle"));
         return icons;
     }
 
@@ -489,7 +490,7 @@ public final class PreviewCanvas extends JComponent {
 
     private static double sampledBlockHeight(HexGrid<Hex> grid, double x, double y) {
         Hex sample = grid.getWrapped(AxialCoordinate.fromWorld(new Vec2(x, y)));
-        return World.blockHeight(sample.height);
+        return HeightField.baseHeight(sample);
     }
 
     private static int shade(int colour, double light) {

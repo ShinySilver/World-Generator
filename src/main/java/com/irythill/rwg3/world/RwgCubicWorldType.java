@@ -14,6 +14,7 @@ import com.cardinalstar.cubicchunks.api.IntRange;
 import com.cardinalstar.cubicchunks.api.world.ICubicWorldType;
 import com.cardinalstar.cubicchunks.api.worldgen.IWorldGenerator;
 import com.cardinalstar.cubicchunks.server.CubeProviderServer;
+import com.irythill.rwg3.world.biome.BiomeDemoLayout.Mode;
 import com.irythill.rwg3.world.biome.RwgBiomeManager;
 import com.irythill.rwg3.world.terrain.TerrainSurface;
 
@@ -21,10 +22,10 @@ import cpw.mods.fml.common.eventhandler.SubscribeEvent;
 
 public final class RwgCubicWorldType extends WorldType implements ICubicWorldType {
 
-    private final boolean demo;
+    private final Mode demo;
 
-    public RwgCubicWorldType(boolean demo) {
-        super(demo ? "RWG3BiomeDemo" : "RWG3");
+    public RwgCubicWorldType(String name, Mode demo) {
+        super(name);
         this.demo = demo;
         MinecraftForge.EVENT_BUS.register(this);
     }
@@ -33,8 +34,13 @@ public final class RwgCubicWorldType extends WorldType implements ICubicWorldTyp
     public void chooseSpawn(WorldEvent.CreateSpawnPosition event) {
         World world = event.world;
         if (world.getWorldInfo()
-            .getTerrainType() != this || world.provider.dimensionId != 0
-            || !(world.getChunkProvider() instanceof CubeProviderServer)) return;
+            .getTerrainType() != this || world.provider.dimensionId != 0) return;
+        if (demo != null) {
+            world.getGameRules()
+                .setOrCreateGameRule("doDaylightCycle", "false");
+            world.setWorldTime(3000L);
+        }
+        if (!(world.getChunkProvider() instanceof CubeProviderServer)) return;
         IWorldGenerator generator = ((CubeProviderServer) world.getChunkProvider()).getWorldGenerator();
         if (generator instanceof CubicTerrainGenerator && ((CubicTerrainGenerator) generator).chooseSpawn())
             event.setCanceled(true);

@@ -16,7 +16,7 @@ import com.irythill.rwg3.world.hexgrid.steps.TerrainRegionsStep.TerrainRegionKin
 public final class World {
 
     public static final double WIDTH = 560.0;
-    private static final double BLOCKS_PER_HEX_STEP = 64.0;
+    private static final double BLOCKS_PER_HEX_STEP = 320.0;
     private static final int CENTERED_CHUNK_ALIGNMENT = 32;
     // Keep both centered wrap boundaries aligned with 16-block chunks.
     public static final double BLOCK_WIDTH = CENTERED_CHUNK_ALIGNMENT
@@ -46,8 +46,8 @@ public final class World {
     public double[] temperatureCelsius;
     public Vec2[] wind;
     public double[] humidityPercent;
-    public BiomeFamily[] dominantBiomeFamilies;
-    public double[] biomeFamilyShares = new double[BiomeFamily.values().length];
+    public ClimateProfile[] dominantClimateProfiles;
+    public double[] climateProfileShares = new double[ClimateProfile.values().length];
     private final Trace trace;
 
     World(long seed, boolean traced) {

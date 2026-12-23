@@ -9,11 +9,12 @@ import java.util.Set;
 
 import javax.swing.SwingUtilities;
 
-import com.irythill.rwg3.world.hexgrid.BiomeFamily;
+import com.irythill.rwg3.world.hexgrid.ClimateProfile;
 import com.irythill.rwg3.world.hexgrid.Hex;
 import com.irythill.rwg3.world.hexgrid.World;
 import com.irythill.rwg3.world.hexgrid.WorldGenerator;
 import com.irythill.rwg3.world.hexgrid.hex.AxialCoordinate;
+import com.irythill.rwg3.world.hexgrid.hex.HexGrid;
 import com.irythill.rwg3.world.hexgrid.hex.Vec2;
 import com.irythill.rwg3.world.hexgrid.steps.ContinentalPlatesStep;
 
@@ -33,6 +34,9 @@ public final class PreviewLauncher {
     }
 
     private static void smoke() {
+        var catalog = PreviewBiomeCatalog.catalogTree();
+        if (catalog.getChildCount() != ClimateProfile.values().length + 1 || catalog.getLeafCount() < 100)
+            throw new IllegalStateException("Incomplete biome catalog preview");
         WorldGenerator tracedGenerator = WorldGenerator.traced();
         World first = tracedGenerator.generate(123L);
         List<PreviewStage> stages = PreviewStage.forSteps(tracedGenerator.steps());
@@ -58,29 +62,27 @@ public final class PreviewLauncher {
         for (int blob = 0; blob < ContinentalPlatesStep.BLOB_COUNT; blob++) {
             int seedPlate = first.continentSeedPlateIds[blob];
             if (seedPlate <= 0 || !seeds.add(seedPlate)) throw new IllegalStateException("Duplicate continent seed");
-            if (first.plates.get(seedPlate - 1).oceanic || first.continentPlateCounts[blob] <= 0)
-                throw new IllegalStateException("Continent seed was classified as oceanic");
             categorized += first.continentPlateCounts[blob];
         }
         int continental = 0;
         for (WorldGenerator.Plate plate : first.plates) if (!plate.oceanic) continental++;
         if (continental != categorized) throw new IllegalStateException("Continental plate categorization mismatch");
-        assertPlateMerging(first);
+        assertContinentStages(first, stages);
+        assertPlateMerging(first, stages);
 
         assertToroidalPlateField(first);
         assertClimate(first);
         assertTerrainRegions(first);
-        PreviewStage movement = stages.get(3);
-        PreviewStage temperature = stages.get(6);
-        PreviewStage humidity = stages.get(7);
-        PreviewStage families = stages.get(8);
-        PreviewStage regions = stages.get(9);
-        PreviewStage terrainFamilies = stages.get(10);
-        if (!"biome-families".equals(families.id) || !"terrain-regions".equals(regions.id)
-            || !"terrain-biome-families".equals(terrainFamilies.id))
+        PreviewStage movement = stage(stages, "plate-motion");
+        PreviewStage temperature = stage(stages, "temperature");
+        PreviewStage humidity = stage(stages, "wind-humidity");
+        PreviewStage families = stage(stages, "climate-profiles");
+        PreviewStage regions = stage(stages, "terrain-regions");
+        PreviewStage terrainFamilies = stage(stages, "terrain-climate-profiles");
+        if (families.index >= regions.index || regions.index >= terrainFamilies.index)
             throw new IllegalStateException("Unexpected family and terrain preview order");
         if (terrainFamilies.colour == null || terrainFamilies.tooltip == null || terrainFamilies.contourGroup == null)
-            throw new IllegalStateException("Terrain and biome family preview decorations are incomplete");
+            throw new IllegalStateException("Terrain and climate profile preview decorations are incomplete");
         for (PreviewStage outlined : new PreviewStage[] { regions, terrainFamilies }) {
             if (PreviewCanvas.buildContours(first, outlined)
                 .getCurrentPoint() == null) throw new IllegalStateException("Missing contours for " + outlined.id);
@@ -95,7 +97,7 @@ public final class PreviewLauncher {
         if (humidity.colour == null || humidity.arrow == null || humidity.tooltip == null)
             throw new IllegalStateException("Humidity preview decorations are incomplete");
         if (families.colour == null || families.tooltip == null)
-            throw new IllegalStateException("Biome family preview decorations are incomplete");
+            throw new IllegalStateException("Climate profile preview decorations are incomplete");
         for (PreviewStage familyView : new PreviewStage[] { families, regions, terrainFamilies }) {
             if (!familyView.slopeShading || !PreviewCanvas.hasTreeIcons(familyView))
                 throw new IllegalStateException("Missing family shading or trees for " + familyView.id);
@@ -127,7 +129,7 @@ public final class PreviewLauncher {
 
     private static void assertClimate(World world) {
         int land = 0;
-        int[] dominantCounts = new int[BiomeFamily.values().length];
+        int[] dominantCounts = new int[ClimateProfile.values().length];
         for (AxialCoordinate coordinate : world.grid.coordinates) {
             Hex hex = world.grid.get(coordinate);
             if (!Double.isFinite(hex.temperatureCelsius) || !Double.isFinite(hex.humidityPercent)
@@ -136,29 +138,30 @@ public final class PreviewLauncher {
                 || !Double.isFinite(hex.wind.x)
                 || !Double.isFinite(hex.wind.y)) throw new IllegalStateException("Invalid climate value");
             if (hex.height <= World.SEA_LEVEL) {
-                if (hex.biomeFamilyWeights != null || hex.dominantBiomeFamily != null)
+                if (hex.climateProfileWeights != null || hex.dominantClimateProfile != null)
                     throw new IllegalStateException("Ocean received a terrestrial family");
                 continue;
             }
             land++;
-            if (hex.biomeFamilyWeights == null || hex.biomeFamilyWeights.length != BiomeFamily.values().length
-                || hex.dominantBiomeFamily == null) throw new IllegalStateException("Land is missing family weights");
+            if (hex.climateProfileWeights == null || hex.climateProfileWeights.length != ClimateProfile.values().length
+                || hex.dominantClimateProfile == null)
+                throw new IllegalStateException("Land is missing family weights");
             double total = 0.0;
-            for (float weight : hex.biomeFamilyWeights) {
+            for (float weight : hex.climateProfileWeights) {
                 if (!Float.isFinite(weight) || weight < 0.0f || weight > 100.0f)
                     throw new IllegalStateException("Invalid family weight");
                 total += weight;
             }
             if (Math.abs(total - 100.0) > 0.01)
-                throw new IllegalStateException("Biome family weights do not total 100%");
-            dominantCounts[hex.dominantBiomeFamily.ordinal()]++;
+                throw new IllegalStateException("Climate profile weights do not total 100%");
+            dominantCounts[hex.dominantClimateProfile.ordinal()]++;
         }
-        if (land == 0) throw new IllegalStateException("Climate generated no land");
-        for (BiomeFamily family : BiomeFamily.values()) {
+        if (land == 0) throw new IllegalStateException("Climate profiles generated no land");
+        for (ClimateProfile family : ClimateProfile.values()) {
             double actual = dominantCounts[family.ordinal()] * 100.0 / land;
             if (Math.abs(actual - family.targetPercent) > 1.0) throw new IllegalStateException(
                 family.label + " share was " + actual + "% instead of " + family.targetPercent + "%");
-            if (Math.abs(actual - world.biomeFamilyShares[family.ordinal()]) > 1.0e-9)
+            if (Math.abs(actual - world.climateProfileShares[family.ordinal()]) > 1.0e-9)
                 throw new IllegalStateException("Published family share mismatch");
         }
     }
@@ -172,16 +175,54 @@ public final class PreviewLauncher {
             .getWrapped(AxialCoordinate.fromWorld(new Vec2(x, y)));
         int pixel = rendered.getRGB(px, py) & 0xFFFFFF;
         int unshaded = families.colour.applyAsInt(sample) & 0xFFFFFF;
-        if (pixel == unshaded) throw new IllegalStateException("Biome family slope shading was not applied");
+        if (pixel == unshaded) throw new IllegalStateException("Climate profile slope shading was not applied");
     }
 
-    private static void assertPlateMerging(World world) {
+    private static PreviewStage stage(List<PreviewStage> stages, String id) {
+        return stages.stream()
+            .filter(stage -> stage.id.equals(id))
+            .findFirst()
+            .orElseThrow(() -> new IllegalStateException("Missing preview stage " + id));
+    }
+
+    private static void assertContinentStages(World world, List<PreviewStage> stages) {
+        HexGrid<Hex> seeded = world.preview(stage(stages, "continent-seeds").index);
+        HexGrid<Hex> grown = world.preview(stage(stages, "continent-growth").index);
+        HexGrid<Hex> joined = world.preview(stage(stages, "continent-merging").index);
+        HexGrid<Hex> separated = world.preview(stage(stages, "continent-separation").index);
+        HexGrid<Hex> eroded = world.preview(stage(stages, "continental-plates").index);
+        Set<Integer> plates = new HashSet<>(), seeds = new HashSet<>(), grownLand = new HashSet<>();
+        for (AxialCoordinate coordinate : world.grid.coordinates) {
+            Hex seed = seeded.get(coordinate);
+            Hex land = grown.get(coordinate);
+            Hex mergedLand = joined.get(coordinate);
+            Hex channel = separated.get(coordinate);
+            Hex coast = eroded.get(coordinate);
+            plates.add(seed.plateId);
+            if (!seed.oceanic) seeds.add(seed.plateId);
+            if (!land.oceanic) grownLand.add(land.plateId);
+            if (!land.oceanic && mergedLand.oceanic)
+                throw new IllegalStateException("Continent merging submerged an existing land plate");
+            if (mergedLand.oceanic && !channel.oceanic || channel.oceanic && !coast.oceanic)
+                throw new IllegalStateException("Continent stages changed land in the wrong direction");
+            if (channel.oceanic) continue;
+            for (int direction = 0; direction < 6; direction++) {
+                Hex neighbor = separated.getWrapped(coordinate.neighbor(direction));
+                if (!neighbor.oceanic && neighbor.continentSeed != channel.continentSeed)
+                    throw new IllegalStateException("Different continents still touch after separation");
+            }
+        }
+        if (seeds.size() != ContinentalPlatesStep.BLOB_COUNT || grownLand.size() != Math.round(plates.size() * 0.60))
+            throw new IllegalStateException("Unexpected continent seeding or growth coverage");
+    }
+
+    private static void assertPlateMerging(World world, List<PreviewStage> stages) {
+        HexGrid<Hex> beforeGrid = world.preview(stage(stages, "continental-plates").index);
+        HexGrid<Hex> afterGrid = world.preview(stage(stages, "merged-plates").index);
         Set<Integer> classified = new HashSet<>(), merged = new HashSet<>();
         for (AxialCoordinate coordinate : world.grid.coordinates) {
-            Hex before = world.preview(1)
-                .get(coordinate);
-            Hex after = world.preview(2)
-                .get(coordinate);
+            Hex before = beforeGrid.get(coordinate);
+            Hex after = afterGrid.get(coordinate);
             classified.add(before.plateId);
             merged.add(after.plateId);
             if (before.oceanic != after.oceanic)
@@ -221,7 +262,7 @@ public final class PreviewLauncher {
             hash = (hash ^ Double.doubleToLongBits(hex.height)) * 0x100000001b3L;
             hash = (hash ^ Double.doubleToLongBits(hex.temperatureCelsius)) * 0x100000001b3L;
             hash = (hash ^ Double.doubleToLongBits(hex.humidityPercent)) * 0x100000001b3L;
-            hash = (hash ^ (hex.dominantBiomeFamily == null ? 0L : hex.dominantBiomeFamily.ordinal() + 1L))
+            hash = (hash ^ (hex.dominantClimateProfile == null ? 0L : hex.dominantClimateProfile.ordinal() + 1L))
                 * 0x100000001b3L;
         }
         return hash;

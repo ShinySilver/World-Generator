@@ -1,11 +1,11 @@
 package com.irythill.rwg3.world.hexgrid.steps;
 
-import com.irythill.rwg3.world.hexgrid.BiomeFamily;
+import com.irythill.rwg3.world.hexgrid.ClimateProfile;
 import com.irythill.rwg3.world.hexgrid.Hex;
 import com.irythill.rwg3.world.hexgrid.World;
 
 /** Calibrates smooth climate affinities toward fixed world-level family shares. */
-public final class BiomeFamilyStep implements IGenerationStep {
+public final class ClimateProfileStep implements IGenerationStep {
 
     private static final double TEMPERATURE_SCALE = 12.0;
     private static final double HUMIDITY_SCALE = 24.0;
@@ -15,10 +15,10 @@ public final class BiomeFamilyStep implements IGenerationStep {
 
     @Override
     public void apply(long seed, World world) {
-        BiomeFamily[] families = BiomeFamily.values();
+        ClimateProfile[] families = ClimateProfile.values();
         int landCount = countLand(world);
-        world.dominantBiomeFamilies = new BiomeFamily[world.height.length];
-        world.biomeFamilyShares = new double[families.length];
+        world.dominantClimateProfiles = new ClimateProfile[world.height.length];
+        world.climateProfileShares = new double[families.length];
         if (landCount == 0) return;
 
         double[][] scores = rawScores(world, families);
@@ -28,14 +28,14 @@ public final class BiomeFamilyStep implements IGenerationStep {
             if (world.height[cell] <= World.SEA_LEVEL) continue;
             float[] weights = weights(scores[cell], bias);
             int dominant = dominant(scores[cell], bias);
-            world.dominantBiomeFamilies[cell] = families[dominant];
+            world.dominantClimateProfiles[cell] = families[dominant];
             counts[dominant]++;
             Hex hex = world.grid.get(world.index.coordinates.get(cell));
-            hex.biomeFamilyWeights = weights;
-            hex.dominantBiomeFamily = families[dominant];
+            hex.climateProfileWeights = weights;
+            hex.dominantClimateProfile = families[dominant];
         }
         for (int family = 0; family < families.length; family++)
-            world.biomeFamilyShares[family] = counts[family] * 100.0 / landCount;
+            world.climateProfileShares[family] = counts[family] * 100.0 / landCount;
     }
 
     private static int countLand(World world) {
@@ -44,7 +44,7 @@ public final class BiomeFamilyStep implements IGenerationStep {
         return count;
     }
 
-    private static double[][] rawScores(World world, BiomeFamily[] families) {
+    private static double[][] rawScores(World world, ClimateProfile[] families) {
         double[][] scores = new double[world.height.length][];
         for (int cell = 0; cell < world.height.length; cell++) {
             if (world.height[cell] <= World.SEA_LEVEL) continue;
@@ -59,7 +59,7 @@ public final class BiomeFamilyStep implements IGenerationStep {
         return scores;
     }
 
-    private static double[] calibrate(World world, double[][] scores, BiomeFamily[] families, int landCount) {
+    private static double[] calibrate(World world, double[][] scores, ClimateProfile[] families, int landCount) {
         double[] bias = new double[families.length];
         int[] counts = new int[families.length];
         for (int pass = 0; pass < CALIBRATION_PASSES; pass++) {

@@ -16,7 +16,7 @@ import javax.swing.JButton;
 import javax.swing.JLayeredPane;
 import javax.swing.JPanel;
 
-import com.irythill.rwg3.world.hexgrid.BiomeFamily;
+import com.irythill.rwg3.world.hexgrid.ClimateProfile;
 import com.irythill.rwg3.world.hexgrid.Hex;
 import com.irythill.rwg3.world.hexgrid.World;
 import com.irythill.rwg3.world.hexgrid.hex.AxialCoordinate;
@@ -27,7 +27,7 @@ final class PreviewOverlay extends JLayeredPane {
 
     private static final int CANVAS_MARGIN = 6;
 
-    private static final String[] CLIMATE_LABELS = Arrays.stream(BiomeFamily.values())
+    private static final String[] CLIMATE_LABELS = Arrays.stream(ClimateProfile.values())
         .map(family -> family.label)
         .toArray(String[]::new);
     private static final String[] TERRAIN_LABELS = Arrays.stream(TerrainRegionKind.values())
@@ -40,11 +40,12 @@ final class PreviewOverlay extends JLayeredPane {
     private final PreviewCanvas canvas;
     private final JPanel menus = new JPanel(new GridBagLayout());
     private final JPanel triggers = new JPanel();
+    private final PreviewBiomeCatalog biomeCatalog = new PreviewBiomeCatalog();
     private final PreviewStatsTree climateStats = new PreviewStatsTree(
         CLIMATE_LABELS,
         TERRAIN_LABELS,
-        index -> PreviewDecorations.biomeFamilyColour(BiomeFamily.values()[index]),
-        index -> biomeFamilyStatsIcon(BiomeFamily.values()[index]),
+        index -> PreviewDecorations.biomeFamilyColour(ClimateProfile.values()[index]),
+        index -> biomeFamilyStatsIcon(ClimateProfile.values()[index]),
         false);
     private final PreviewStatsTree terrainStats = new PreviewStatsTree(
         TERRAIN_LABELS,
@@ -53,7 +54,7 @@ final class PreviewOverlay extends JLayeredPane {
         null,
         true);
 
-    private static BufferedImage biomeFamilyStatsIcon(BiomeFamily family) {
+    private static BufferedImage biomeFamilyStatsIcon(ClimateProfile family) {
         return switch (family) {
             case HOT_DESERT, COLD_DESERT, SNOWY_DESERT -> DESERT_ICON;
             default -> PreviewCanvas.treeIcon(family);
@@ -71,8 +72,9 @@ final class PreviewOverlay extends JLayeredPane {
         column.anchor = GridBagConstraints.NORTHWEST;
         column.insets = new Insets(0, 0, 0, 4);
         addMenu(column, "Settings", new JPanel());
-        addMenu(column, "Climate Stats", climateStats);
+        addMenu(column, "Climate Profile Stats", climateStats);
         addMenu(column, "Terrain Stats", terrainStats);
+        addMenu(column, "Biome Catalog", biomeCatalog);
         GridBagConstraints triggerColumn = (GridBagConstraints) column.clone();
         triggerColumn.insets = new Insets(0, 0, 0, 0);
         menus.add(triggers, triggerColumn);
@@ -87,8 +89,8 @@ final class PreviewOverlay extends JLayeredPane {
         int landCount = 0;
         for (AxialCoordinate coordinate : world.grid.coordinates) {
             Hex hex = world.grid.get(coordinate);
-            if (hex.dominantBiomeFamily == null) continue;
-            int climate = hex.dominantBiomeFamily.ordinal();
+            if (hex.dominantClimateProfile == null) continue;
+            int climate = hex.dominantClimateProfile.ordinal();
             TerrainRegionKind kind = hex.terrainRegionKind == null ? TerrainRegionKind.UNCLASSIFIED
                 : hex.terrainRegionKind;
             int terrain = kind.ordinal();
@@ -107,6 +109,7 @@ final class PreviewOverlay extends JLayeredPane {
         int availableHeight = getHeight() - 2 * CANVAS_MARGIN;
         climateStats.fitInWindow(availableHeight);
         terrainStats.fitInWindow(availableHeight);
+        biomeCatalog.fitInWindow(availableHeight);
         Dimension size = menus.getPreferredSize();
         menus.setBounds(CANVAS_MARGIN, CANVAS_MARGIN, size.width, size.height);
     }

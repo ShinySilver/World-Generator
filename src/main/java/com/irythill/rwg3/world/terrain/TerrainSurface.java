@@ -13,7 +13,7 @@ public final class TerrainSurface {
 
     private TerrainSurface() {}
 
-    public static int stoneTop(int surface) {
-        return surface - (surface < SEA ? GRAVEL_DEPTH : DIRT_DEPTH + 1);
+    static int defaultSurfaceDepth(int surface) {
+        return surface < SEA ? GRAVEL_DEPTH : DIRT_DEPTH + 1;
     }
 }

@@ -42,7 +42,6 @@ import com.falsepattern.endlessids.mixin.helpers.ChunkBiomeHook;
 import com.google.common.cache.Cache;
 import com.google.common.cache.CacheBuilder;
 import com.gtnewhorizon.gtnhlib.util.data.BlockMeta;
-import com.irythill.rwg3.world.biome.BiomeDemoLayout;
 import com.irythill.rwg3.world.decorations.DecorationPlanner;
 import com.irythill.rwg3.world.decorations.DecorationPlanner.Overlay;
 import com.irythill.rwg3.world.terrain.GroundSurface;
@@ -75,7 +74,7 @@ final class CubicTerrainGenerator implements IWorldGenerator, IPreloadFailureDel
     // keeps the initial spawn away from shorelines and the usual spawn fuzz.
     boolean chooseSpawn() {
         if (surface.isDemo()) {
-            int center = BiomeDemoLayout.TILE_BLOCKS / 2;
+            int center = surface.demoTileCenter();
             for (int radius = 0; radius < center; radius++) {
                 for (int offset = -radius; offset <= radius; offset++) {
                     if (trySpawn(center + offset, center - radius) || trySpawn(center + offset, center + radius)
@@ -260,12 +259,12 @@ final class CubicTerrainGenerator implements IWorldGenerator, IPreloadFailureDel
     public SpeculativeCubeHint classifyCube(int x, int y, int z) {
         ColumnPlan plan = plan(x, z);
         Kind kind = plan.classify(y);
-        if (kind == Kind.AIR) {
-            return needsDecorationCheck(kind, y) && decorations.detailedAt(x, z)
-                .intersectsCube(y) ? SpeculativeCubeHint.GENERATE : SpeculativeCubeHint.VIRTUAL_AIR;
-        }
-        if (kind == Kind.STONE) return SpeculativeCubeHint.SEALED;
-        return SpeculativeCubeHint.GENERATE;
+        Overlay overlay = needsDecorationCheck(kind, y) ? decorations.detailedAt(x, z) : null;
+        return switch (intervalState(kind, overlay, y)) {
+            case PROVEN_EMPTY -> SpeculativeCubeHint.VIRTUAL_AIR;
+            case STRUCTURALLY_CULLED -> SpeculativeCubeHint.SEALED;
+            default -> SpeculativeCubeHint.GENERATE;
+        };
     }
 
     @Override
@@ -277,9 +276,9 @@ final class CubicTerrainGenerator implements IWorldGenerator, IPreloadFailureDel
         Overlay overlay = maxY >= Math.floorDiv(DecorationPlanner.MIN_DECORATION_Y, SIZE) && minY < MAX_Y / SIZE
             ? decorations.detailedAt(x, z)
             : null;
-        ColumnIntervalManifest.State state = intervalState(plan, overlay, minY);
+        ColumnIntervalManifest.State state = intervalState(plan.classify(minY), overlay, minY);
         for (long y = (long) minY + 1; y <= maxY; y++) {
-            ColumnIntervalManifest.State next = intervalState(plan, overlay, (int) y);
+            ColumnIntervalManifest.State next = intervalState(plan.classify((int) y), overlay, (int) y);
             if (state == next) continue;
             result.add(start, (int) (y - 1), state);
             start = (int) y;
@@ -383,7 +382,7 @@ final class CubicTerrainGenerator implements IWorldGenerator, IPreloadFailureDel
         int end = Math.min(maximum, MAX_Y - 1);
         if (start > end) return;
         int surface = ground.elevation;
-        int stoneTop = TerrainSurface.stoneTop(surface);
+        int stoneTop = ground.stoneTop;
         visitRun(visitor, start, Math.min(end, stoneTop), Blocks.stone, 0);
         if (end <= stoneTop) return;
         var filler = ground.at(surface - 1);
@@ -403,8 +402,7 @@ final class CubicTerrainGenerator implements IWorldGenerator, IPreloadFailureDel
             && cubeY < MAX_Y / SIZE;
     }
 
-    private static ColumnIntervalManifest.State intervalState(ColumnPlan plan, Overlay overlay, int cubeY) {
-        Kind kind = plan.classify(cubeY);
+    private static ColumnIntervalManifest.State intervalState(Kind kind, Overlay overlay, int cubeY) {
         if (kind == Kind.AIR && (overlay == null || !overlay.intersectsCube(cubeY)))
             return ColumnIntervalManifest.State.PROVEN_EMPTY;
         if (kind == Kind.STONE) return ColumnIntervalManifest.State.STRUCTURALLY_CULLED;
@@ -462,7 +460,7 @@ final class CubicTerrainGenerator implements IWorldGenerator, IPreloadFailureDel
                 GroundSurface surface = sampler.sample(x * SIZE + index % SIZE, z * SIZE + index / SIZE);
                 ground[index] = surface;
                 highest = Math.max(highest, surface.elevation);
-                stoneTop = Math.min(stoneTop, TerrainSurface.stoneTop(surface.elevation));
+                stoneTop = Math.min(stoneTop, surface.stoneTop);
             }
             maxSurface = highest;
             minStoneTop = stoneTop;

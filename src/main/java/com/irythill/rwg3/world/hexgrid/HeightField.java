@@ -1,7 +1,6 @@
 package com.irythill.rwg3.world.hexgrid;
 
 import com.irythill.rwg3.world.hexgrid.hex.AxialCoordinate;
-import com.irythill.rwg3.world.hexgrid.steps.TerrainRegionsStep.TerrainRegionKind;
 
 /** Immutable, periodic height samples in Minecraft block coordinates. */
 public final class HeightField {
@@ -13,18 +12,15 @@ public final class HeightField {
 
     private final TerrainErosion erosion;
     private final World world;
-    private final int[] islandSizes;
 
     HeightField(World world) {
         this.world = world;
         erosion = new TerrainErosion(world.seed);
-        islandSizes = new int[world.terrainRegionKinds.size() + 1];
         for (AxialCoordinate coordinate : world.grid.coordinates) {
             int column = coordinate.q + coordinate.r;
             int row = coordinate.q - coordinate.r;
             Hex hex = world.grid.get(coordinate);
-            heights[row * COLUMNS + column] = hex.height;
-            if (hex.terrainRegionKind == TerrainRegionKind.ISLAND) islandSizes[hex.terrainRegionId]++;
+            heights[row * COLUMNS + column] = baseHeight(hex);
         }
     }
 
@@ -61,13 +57,10 @@ public final class HeightField {
                 total += weight;
             }
         }
-        double normalized = height / total;
-        double base = World.blockHeight(normalized);
+        double base = height / total;
         if (base <= World.BLOCK_SEA_LEVEL) return base;
-        double heightScale = (World.BLOCK_PEAK_TARGET_HEIGHT - World.BLOCK_SEA_LEVEL)
-            / (World.MAXIMUM_HEIGHT - World.SEA_LEVEL);
-        double slopeQ = (heightQ - normalized * totalQ) * heightScale / total;
-        double slopeR = (heightR - normalized * totalR) * heightScale / total;
+        double slopeQ = (heightQ - base * totalQ) / total;
+        double slopeR = (heightR - base * totalR) / total;
         double slopeX = (slopeQ + slopeR) * COLUMNS / (2 * World.BLOCK_WIDTH);
         double slopeZ = (slopeR - slopeQ) * ROWS / (2 * World.BLOCK_WIDTH);
         return erosion.apply(x / COLUMNS, row / ROWS, base, slopeX, -slopeZ);
@@ -82,6 +75,10 @@ public final class HeightField {
         }
     }
 
+    public HexBiomePlacement placeBiomes(com.irythill.rwg3.world.biome.BiomeCatalog catalog) {
+        return new HexBiomePlacement(world, catalog);
+    }
+
     public long seed() {
         return world.seed;
     }
@@ -93,8 +90,12 @@ public final class HeightField {
         return world.grid.getWrapped(new AxialCoordinate((int) packed, (int) (packed >>> 32)));
     }
 
-    public int islandSize(Hex hex) {
-        return islandSizes[hex.terrainRegionId];
+    public static double baseHeight(Hex hex) {
+        if (hex.height <= World.SEA_LEVEL) {
+            return Math.min(World.blockHeight(hex.height), World.BLOCK_SEA_LEVEL - 8);
+        }
+        if (hex.terrainRegionKind == null) return World.blockHeight(hex.height);
+        return 70;
     }
 
     public static double periodicCoordinate(double coordinate) {

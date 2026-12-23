@@ -11,26 +11,99 @@ public final class BiomeTerrain {
         double relief(PeriodicNoise noise, double x, double z, double border);
     }
 
-    static Relief hills(double width, double strength, double lakeDepth) {
+    interface NamedRelief extends Relief {
+
+        String label();
+    }
+
+    private static final class ConfiguredRelief implements NamedRelief {
+
+        private final String label;
+        private final Relief terrain;
+
+        private ConfiguredRelief(String label, Relief terrain) {
+            this.label = label;
+            this.terrain = terrain;
+        }
+
+        @Override
+        public String label() {
+            return label;
+        }
+
+        @Override
+        public double relief(PeriodicNoise noise, double x, double z, double border) {
+            return terrain.relief(noise, x, z, border);
+        }
+    }
+
+    enum Preset implements NamedRelief {
+
+        DESERT_PLAINS("Desert Plains", BiomeTerrain::desertPlains),
+        ACACIA_PLAINS("Acacia Plains", desertPlainsShape(2.25, 0.35)),
+        DRY_MOUNTAIN("Dry Mountain", BiomeTerrain::dryMountain),
+        DUNES("Dunes", BiomeTerrain::dunes),
+        OASIS_DUNES("Oasis Dunes", (noise, x, z, border) -> 1.15 * dunes(noise, x, z, border)),
+        FLAT_LAKES("Flat Lakes", BiomeTerrain::flatLakes),
+        ACACIA_MOUNTAINS("Acacia Mountains", BiomeTerrain::acaciaMountains),
+        DRY_ACACIA_MOUNTAINS("Dry Acacia Mountains", hills(230, 120, 0, 260, 0, 2.5, 2)),
+        HIGHLAND("Highland", BiomeTerrain::highland),
+        MARSH("Marsh", BiomeTerrain::marsh),
+        MESA("Mesa", BiomeTerrain::mesa),
+        LUSH_RED_MESA_CANYON("Lush Red Mesa Canyon", BiomeTerrain::lushRedMesaCanyon),
+        MESA_PLAINS("Mesa Plains", BiomeTerrain::mesaPlains),
+        MOUNTAIN("Mountain", BiomeTerrain::mountain),
+        MOUNTAIN_SPIKES("Mountain Spikes", BiomeTerrain::mountainSpikes),
+        SWAMP_RIVER("Swamp River", BiomeTerrain::swampRiver),
+        DESERT_MOUNTAINS("Desert Mountains", hills(230, 120, 0, 260, 0, 2.5, 2.5)),
+        OASIS_MOUNTAINS("Oasis Mountains", hills(230, 120, 20, 60, -5, 2.5, 2.5)),
+        HIGHLAND_ISLAND("Highland Island",
+            (noise, x, z, border) -> Math.max(0, highlandRelief(noise, x, z, 6, 120, 200, 1)));
+
+        private final String label;
+        private final Relief terrain;
+
+        Preset(String label, Relief terrain) {
+            this.label = label;
+            this.terrain = terrain;
+        }
+
+        @Override
+        public String label() {
+            return label;
+        }
+
+        @Override
+        public double relief(PeriodicNoise noise, double x, double z, double border) {
+            return terrain.relief(noise, x, z, border);
+        }
+    }
+
+    static NamedRelief hills(double width, double strength, double lakeDepth) {
         return hills(width, strength, lakeDepth, 260, 0);
     }
 
-    static Relief hills(double width, double strength, double lakeDepth, double lakeWidth, double levelOffset) {
-        return (noise, x, z, border) -> {
-            double mound = mound(noise.gradient(x, z, width) * strength);
-            double fine = 8 * noise.gradient(x, z, 30) + noise.gradient(x, z, 8);
-            return levelOffset + noise.gradient(x, z, 20) * 2
-                + noise.gradient(x, z, 7) * .8
-                + mound
-                + fine * Math.min(2.5, (mound + 10) / 20)
-                + noise.cellular(x, z, 30) * (5 + Math.min(20, mound * .7))
-                - square(noise.gradient(x, z, lakeWidth) * lakeDepth) / 25;
-        };
+    static NamedRelief hills(double width, double strength, double lakeDepth, double lakeWidth, double levelOffset) {
+        return hills(width, strength, lakeDepth, lakeWidth, levelOffset, 1, 1);
     }
 
-    static Relief grassland(double hillHeight, double hillWidth, double detail, double detailWidth, double lakeDepth,
-        double lakeWidth, boolean cellular) {
-        return (noise, x, z, border) -> {
+    static NamedRelief hills(double width, double strength, double lakeDepth, double lakeWidth, double levelOffset,
+        double wavelengthScale, double reliefScale) {
+        return new ConfiguredRelief("Hills", (noise, x, z, border) -> {
+            double mound = mound(noise.gradient(x, z, width * wavelengthScale) * strength);
+            double fine = 8 * noise.gradient(x, z, 30 * wavelengthScale) + noise.gradient(x, z, 8 * wavelengthScale);
+            return reliefScale * (levelOffset + noise.gradient(x, z, 20 * wavelengthScale) * 2
+                + noise.gradient(x, z, 7 * wavelengthScale) * .8
+                + mound
+                + fine * Math.min(2.5, (mound + 10) / 20)
+                + noise.cellular(x, z, 30 * wavelengthScale) * (5 + Math.min(20, mound * .7))
+                - square(noise.gradient(x, z, lakeWidth * wavelengthScale) * lakeDepth) / 25);
+        });
+    }
+
+    static NamedRelief grassland(double hillHeight, double hillWidth, double detail, double detailWidth,
+        double lakeDepth, double lakeWidth, boolean cellular) {
+        return new ConfiguredRelief("Grassland", (noise, x, z, border) -> {
             double height = noise.gradient(x, z, detailWidth) * detail + noise.gradient(x, z, 20) * 2;
             double hill = square(noise.gradient(x, z, hillWidth) * hillHeight) / 40;
             hill += noise.gradient(x, z, 30) * 8 * Math.min(3.75, hill / 20);
@@ -41,25 +114,27 @@ public final class BiomeTerrain {
                 lake = Math.max(8, lake);
             }
             return height + hill - lake;
-        };
+        });
     }
 
-    static double grasslandMountains(PeriodicNoise noise, double x, double z, double border) {
-        double hill = mound(noise.gradient(x, z, 230) * 120);
-        double detail = (noise.gradient(x, z, 30) * 8 + noise.gradient(x, z, 8)) * Math.min(2.5, hill / 20);
-        return noise.gradient(x, z, 100) * 7 + noise.gradient(x, z, 20) * 2
+    private static double acaciaMountains(PeriodicNoise noise, double x, double z, double border) {
+        double wavelengthScale = 2.5;
+        double hill = mound(noise.gradient(x, z, 230 * wavelengthScale) * 120);
+        double detail = (noise.gradient(x, z, 30 * wavelengthScale) * 8 + noise.gradient(x, z, 8 * wavelengthScale))
+            * Math.min(2.5, hill / 20);
+        return 2 * (noise.gradient(x, z, 100 * wavelengthScale) * 7 + noise.gradient(x, z, 20 * wavelengthScale) * 2
             + hill
             + detail
-            + noise.cellular(x, z, 30) * hill * .3
-            - square(noise.gradient(x, z, 260) * 38) / 25;
+            + noise.cellular(x, z, 30 * wavelengthScale) * hill * .3
+            - square(noise.gradient(x, z, 260 * wavelengthScale) * 38) / 25);
     }
 
-    static Relief duneValley(double width) {
-        return (noise, x, z, border) -> {
+    static NamedRelief duneValley(double width) {
+        return new ConfiguredRelief("Dune Valley", (noise, x, z, border) -> {
             double dune = Math.max(1, (noise.gradient(x, z, width) + .25) * 65);
             return dune * (1 + 2 * noise.cellular(x, z, 50)) + noise.gradient(x, z, 40) * 8
                 + noise.gradient(x, z, 14) * 2;
-        };
+        });
     }
 
     static double dunes(PeriodicNoise noise, double x, double z, double border) {
@@ -73,25 +148,81 @@ public final class BiomeTerrain {
         return dune;
     }
 
-    static Relief canyon(double cliffStrength) {
-        return (noise, x, z, border) -> {
+    static NamedRelief canyon(double cliffStrength) {
+        return new ConfiguredRelief("Canyon", (noise, x, z, border) -> {
             double height = 17 + clamp(noise.gradient(x, z, 100) * 50, -7.4, 7.4);
             double detail = noise.gradient(x, z, 12) * .5;
             height += detail * Math.min(7, height);
             return height + cliffStrength * (shelf(height, border, detail, 5) + shelf(height, border, detail, 12.5)
                 + shelf(height, border, detail, 18));
-        };
+        });
+    }
+
+    private static final Relief DESERT_PLAINS = desertPlainsShape(2.5, 0.4);
+
+    private static Relief desertPlainsShape(double wavelengthScale, double reliefScale) {
+        return hills(230, 120, 0, 260, 0, wavelengthScale, reliefScale);
+    }
+
+    static double desertPlains(PeriodicNoise noise, double x, double z, double border) {
+        return DESERT_PLAINS.relief(noise, x, z, border);
+    }
+
+    static double mesaPlains(PeriodicNoise noise, double x, double z, double border) {
+        double plains = desertPlains(noise, x, z, border);
+        // Warp the jittered centers and their outlines so the mesas have irregular footprints.
+        double warpedX = x + 170 * noise.gradient(x, z, 310) + 35 * noise.gradient(x, z, 92);
+        double warpedZ = z + 170 * noise.gradient(x + 190, z + 470, 340) + 35 * noise.gradient(x - 125, z + 80, 105);
+        double distance = noise.cellular(warpedX, warpedZ, 510) + .09 * noise.gradient(x, z, 190)
+            + .025 * noise.gradient(x, z, 42);
+        double skirt = PeriodicNoise.fade(clamp((.24 - distance) / .12, 0, 1));
+        double ledge = PeriodicNoise.fade(clamp((.165 - distance) / .045, 0, 1));
+        double bluff = PeriodicNoise.fade(clamp((.115 - distance) / .025, 0, 1));
+        double capHeight = 32 + mesaCapNoise(noise, x, z);
+        return plains + 8 * skirt + 10 * ledge + capHeight * bluff;
+    }
+
+    private static double mesaCapNoise(PeriodicNoise noise, double x, double z) {
+        return 22 * noise.gradient(x, z, 280) + 4 * noise.gradient(x, z, 48);
     }
 
     static double mesa(PeriodicNoise noise, double x, double z, double border) {
-        double height = square(noise.gradient(x, z, 130) * 50) / 40;
+        return mesa(noise, x, z, border, 130, 1);
+    }
+
+    private static double mesa(PeriodicNoise noise, double x, double z, double border, double wavelength,
+        double reliefScale) {
+        double height = square(noise.gradient(x, z, wavelength) * 50) / 40;
         double detail = noise.gradient(x, z, 12);
         height = Math.max(.1, height + detail * clamp((height - 2) / 2, 0, 5.5));
         double ledges = clamp(height - 1, 0, 4.5) * 3;
         if (border > .95 + detail * .09) ledges += clamp(height - 5.5, 0, .5) * 35;
         double foothills = height < 7 ? (5 - height) * (noise.gradient(x, z, 70) * .4 + noise.gradient(x, z, 20) * .3)
             : 0;
-        return height + ledges + foothills - square(noise.gradient(x, z, 80) * 25) / 25;
+        return (height + ledges) * reliefScale + foothills - square(noise.gradient(x, z, 80) * 25) / 25;
+    }
+
+    private static double lushRedMesaCanyon(PeriodicNoise noise, double x, double z, double border) {
+        // Round the cap outline in X/Z while retaining the mesa's steep vertical profile.
+        double rimX = x + 5 * noise.gradient(x, z, 46);
+        double rimZ = z + 5 * noise.gradient(x + 97, z - 73, 46);
+        double formation = canyonMesaFormation(noise, rimX, rimZ);
+        double cap = PeriodicNoise.fade(clamp((formation - 5.5) / 0.5, 0, 1));
+        double capHeight = 111 + mesaCapNoise(noise, x, z);
+        double relief = mesa(noise, rimX, rimZ, border, 325, 3);
+        // Favor broad gaps over narrow seams between adjacent cliffs.
+        double nearbyFormation = Math.max(
+            Math.max(canyonMesaFormation(noise, rimX - 40, rimZ), canyonMesaFormation(noise, rimX + 40, rimZ)),
+            Math.max(canyonMesaFormation(noise, rimX, rimZ - 40), canyonMesaFormation(noise, rimX, rimZ + 40)));
+        if (formation < 0.8 && nearbyFormation < 2) {
+            double basin = PeriodicNoise.fade(1 - formation / 0.8) * PeriodicNoise.fade(1 - nearbyFormation / 2);
+            relief -= 12 * basin;
+        }
+        return relief + (capHeight - relief) * cap;
+    }
+
+    private static double canyonMesaFormation(PeriodicNoise noise, double x, double z) {
+        return square(noise.gradient(x, z, 325) * 50) / 40;
     }
 
     static double marsh(PeriodicNoise noise, double x, double z, double border) {
@@ -105,8 +236,10 @@ public final class BiomeTerrain {
         return highlandRelief(noise, x, z, 0, 140, 200, 1);
     }
 
-    static Relief highland(double start, double amplitude, double width, double flatDetail) {
-        return (noise, x, z, border) -> highlandRelief(noise, x, z, start, amplitude, width, flatDetail);
+    static NamedRelief highland(double start, double amplitude, double width, double flatDetail) {
+        return new ConfiguredRelief(
+            "Highland",
+            (noise, x, z, border) -> highlandRelief(noise, x, z, start, amplitude, width, flatDetail));
     }
 
     private static double highlandRelief(PeriodicNoise noise, double x, double z, double start, double amplitude,
@@ -155,13 +288,13 @@ public final class BiomeTerrain {
         return height;
     }
 
-    static Relief swampMountain(double amplitude, double width) {
-        return (noise, x, z, border) -> {
+    static NamedRelief swampMountain(double amplitude, double width) {
+        return new ConfiguredRelief("Swamp Mountain", (noise, x, z, border) -> {
             double height = Math.min(150, square(noise.gradient(x, z, width) * amplitude) / 32);
             if (height < 14) height += noise.gradient(x, z, 25) * (14 - height) * .8;
             if (height < 6) height = 6 - (6 - height) * .07 + noise.gradient(x, z, 20) + noise.gradient(x, z, 5);
             return mountainDetail(noise, x, z, mountainMass(noise, x, z, height));
-        };
+        });
     }
 
     static double swampRiver(PeriodicNoise noise, double x, double z, double border) {

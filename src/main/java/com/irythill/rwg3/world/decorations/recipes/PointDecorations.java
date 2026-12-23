@@ -9,6 +9,7 @@ import net.minecraft.init.Blocks;
 
 import com.cardinalstar.cubicchunks.api.worldgen.DetachedGenerationRegion;
 import com.irythill.rwg3.world.biome.BiomeCatalog.TreeMaterials;
+import com.irythill.rwg3.world.biome.BiomeCatalog.Variant;
 import com.irythill.rwg3.world.decorations.features.BirchFeature;
 import com.irythill.rwg3.world.decorations.features.BlobFeature;
 import com.irythill.rwg3.world.decorations.features.CactiFeature;
@@ -48,7 +49,7 @@ public enum PointDecorations {
     private static final StructuralFeature SHRUB = new ShrubFeature(2, 0, 0, true);
     private static final StructuralFeature CACTUS = new CactiFeature(Soil.SAND_ONLY);
     private static final PalmFeature PALM = new PalmFeature();
-    private static final StructuralFeature ROCK = new BlobFeature(Blocks.cobblestone);
+    private static final BlobFeature ROCK = new BlobFeature(Blocks.cobblestone);
     private static final StructuralFeature BIRCH = new BirchFeature(4, 6);
     private static final StructuralFeature PINE = new SmallPineFeature(5, 6);
     private static final StructuralFeature FALLEN_LOG = new LogFeature(0, 4, false);
@@ -80,12 +81,12 @@ public enum PointDecorations {
     }
 
     public boolean generate(Channel channel, DetachedGenerationRegion region, Random random, int x, int y, int z,
-        TreeMaterials materials) {
+        Variant variant) {
         return switch (channel) {
-            case TREE -> tree(region, random, x, y, z, materials);
+            case TREE -> tree(region, random, x, y, z, variant.treeMaterials());
             case SHRUB -> SHRUB.generate(region, random, x, y, z);
             case CACTUS -> CACTUS.generate(region, random, x, y, z);
-            case BOULDER -> ROCK.generate(region, random, x, y, z);
+            case BOULDER -> ROCK.generate(region, random, x, y, z, variant);
             case LOG -> (this == TAIGA || this == GIANT_CONIFERS ? PINE_LOG : FALLEN_LOG)
                 .generate(region, random, x, y, z);
             case PUMPKIN -> pumpkin(region, random, x, y, z);

@@ -1,8 +1,9 @@
 package com.irythill.rwg3.world.biome;
 
-import static com.irythill.rwg3.world.biome.BiomeCatalog.Climate.*;
+import static com.irythill.rwg3.world.biome.BiomeCatalog.LegacyBiomePool.*;
 import static com.irythill.rwg3.world.biome.BiomeCatalog.Placement.*;
 import static com.irythill.rwg3.world.biome.BiomeCatalog.Surface.*;
+import static com.irythill.rwg3.world.biome.BiomeCatalogEntry.builder;
 import static com.irythill.rwg3.world.biome.BiomeTerrain.canyon;
 import static com.irythill.rwg3.world.biome.BiomeTerrain.duneValley;
 import static com.irythill.rwg3.world.biome.BiomeTerrain.grassland;
@@ -17,7 +18,6 @@ import java.util.Collections;
 import java.util.Comparator;
 import java.util.EnumMap;
 import java.util.EnumSet;
-import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -31,6 +31,7 @@ import net.minecraftforge.common.BiomeDictionary;
 
 import com.github.bsideup.jabel.Desugar;
 import com.irythill.rwg3.world.biome.BiomeCatalogEntry.Binding;
+import com.irythill.rwg3.world.biome.BiomeTerrain.Preset;
 import com.irythill.rwg3.world.decorations.features.BlobFeature;
 import com.irythill.rwg3.world.decorations.features.DetachedFeature;
 import com.irythill.rwg3.world.decorations.features.TreeFeatures;
@@ -41,33 +42,88 @@ import com.irythill.rwg3.world.decorations.recipes.ForestRecipes;
 import com.irythill.rwg3.world.decorations.recipes.JungleRecipes;
 import com.irythill.rwg3.world.decorations.recipes.PointDecorations;
 import com.irythill.rwg3.world.decorations.recipes.VanillaRecipes;
+import com.irythill.rwg3.world.hexgrid.ClimateProfile;
+import com.irythill.rwg3.world.hexgrid.steps.TerrainRegionsStep.TerrainRegionKind;
+import com.irythill.rwg3.world.support.BOPBiome;
 import com.irythill.rwg3.world.support.BopBiomeSource;
 import com.irythill.rwg3.world.support.BopDecorators;
+import com.irythill.rwg3.world.support.VanillaBiome;
 import com.irythill.rwg3.world.terrain.GroundSurface.Material;
 
 /** Land variants from Realistic-World-Gen-2's rwg2-biomes.csv, source revision 852c279. */
 public final class BiomeCatalog {
 
-    public enum Climate {
+    @Desugar
+    public record Affinity(ClimateProfile climate, Tag tag) {
 
-        HOT(0),
-        COLD(128),
-        TEMPERATE(256),
-        JUNGLE(384);
+        public boolean matches(ClimateProfile neighbor, Set<Tag> tags) {
+            return (climate == null || climate == neighbor) && (tag == null || tags.contains(tag));
+        }
+    }
 
-        public static final List<Climate> DISPLAY_ORDER = Collections
+    @Desugar
+    public record Candidate(Variant variant, Set<Tag> tags, Affinity onlyNear, Affinity preferredNear,
+        Affinity poolOnlyNear, Affinity poolPreferredNear) {
+
+        public boolean baseline() {
+            return onlyNear == null && poolOnlyNear == null;
+        }
+    }
+
+    @Desugar
+    private record PoolAffinity(Affinity onlyNear, Affinity preferredNear) {}
+
+    private static List<Candidate> resolvePoolAffinities(BiomeFamily family, List<Candidate> candidates) {
+        Map<TerrainRegionKind, PoolAffinity> rules = new EnumMap<>(TerrainRegionKind.class);
+        for (Candidate candidate : candidates) {
+            if (candidate.poolOnlyNear() == null && candidate.poolPreferredNear() == null) continue;
+            TerrainRegionKind category = candidate.variant()
+                .terrainCategory();
+            PoolAffinity rule = new PoolAffinity(candidate.poolOnlyNear(), candidate.poolPreferredNear());
+            PoolAffinity previous = rules.putIfAbsent(category, rule);
+            if (previous != null && !previous.equals(rule))
+                throw new IllegalStateException("Conflicting pool affinities for " + family + "/" + category);
+        }
+        List<Candidate> resolved = new ArrayList<>();
+        for (Candidate candidate : candidates) {
+            PoolAffinity rule = rules.get(
+                candidate.variant()
+                    .terrainCategory());
+            resolved.add(
+                rule == null ? candidate
+                    : new Candidate(
+                        candidate.variant(),
+                        candidate.tags(),
+                        candidate.onlyNear(),
+                        candidate.preferredNear(),
+                        rule.onlyNear(),
+                        rule.preferredNear()));
+        }
+        return Collections.unmodifiableList(resolved);
+    }
+
+    private Map<BiomeFamily, List<Candidate>> familyCandidates;
+
+    public List<Candidate> candidates(BiomeFamily family) {
+        return familyCandidates.getOrDefault(family, Collections.emptyList());
+    }
+
+    public enum LegacyBiomePool {
+
+        HOT,
+        COLD,
+        TEMPERATE,
+        JUNGLE;
+
+        public static final List<LegacyBiomePool> DISPLAY_ORDER = Collections
             .unmodifiableList(java.util.Arrays.asList(HOT, JUNGLE, TEMPERATE, COLD));
+    }
 
-        // Keep the existing climate-specific terrain selection streams.
-        private final int selectionSalt;
-
-        Climate(int selectionSalt) {
-            this.selectionSalt = selectionSalt;
-        }
-
-        public int selectionSalt() {
-            return selectionSalt;
-        }
+    public enum Tag {
+        RED_SAND,
+        WHITE_SAND,
+        DEAD,
+        OASIS
     }
 
     public enum Placement {
@@ -80,13 +136,18 @@ public final class BiomeCatalog {
     }
 
     public enum Surface {
+
         GRASS,
         SAND,
         RED_SAND,
+        ROCKY_SAND,
+        ROCKY_RED_SAND,
         OASIS,
         RED_OASIS,
-        DUNE_FOREST,
+        DUNE_OASIS,
+        RED_DUNE_OASIS,
         MESA,
+        LUSH_RED_MESA_CANYON,
         CANYON,
         GRASS_CANYON,
         ROCKY,
@@ -94,7 +155,15 @@ public final class BiomeCatalog {
         BOP_MIX,
         BOP_ROCKY,
         TUNDRA,
-        FOREST_FLOOR
+        FOREST_FLOOR;
+
+        int sandMetadata() {
+            return switch (this) {
+                case SAND, ROCKY_SAND -> 0;
+                case RED_SAND, ROCKY_RED_SAND, MESA, LUSH_RED_MESA_CANYON -> 1;
+                default -> -1;
+            };
+        }
     }
 
     @Desugar
@@ -104,7 +173,8 @@ public final class BiomeCatalog {
     public record Variant(int decorationSalt, BiomeGenBase biome, BiomeTerrain.Relief terrain, Surface surface,
         PointDecorations points, TreeMaterials treeMaterials, List<ChunkDecoration> structures,
         List<DecorationPass> extraStructures, List<DecorationPass> surfaceDetail, DetachedFeature detachedTree,
-        Material top, Material filler, BiomeFamilies family, Set<BiomeFamilies> secondaryFamilies) {
+        Material top, Material filler, BiomeFamily family, Set<BiomeFamily> secondaryFamilies,
+        TerrainRegionKind terrainCategory) {
 
         public Variant(int decorationSalt, BiomeGenBase biome, BiomeTerrain.Relief terrain, Surface surface,
             PointDecorations points, TreeMaterials treeMaterials) {
@@ -120,13 +190,14 @@ public final class BiomeCatalog {
                 Collections.emptyList(),
                 null,
                 null,
-                Collections.emptySet());
+                Collections.emptySet(),
+                TerrainRegionKind.UNCLASSIFIED);
         }
 
         Variant(int decorationSalt, BiomeGenBase biome, BiomeTerrain.Relief terrain, Surface surface,
             PointDecorations points, TreeMaterials treeMaterials, List<ChunkDecoration> structures,
             List<DecorationPass> extraStructures, List<DecorationPass> surfaceDetail, DetachedFeature detachedTree,
-            BiomeFamilies family, Set<BiomeFamilies> secondaryFamilies) {
+            BiomeFamily family, Set<BiomeFamily> secondaryFamilies, TerrainRegionKind terrainCategory) {
             this(
                 decorationSalt,
                 biome,
@@ -139,13 +210,17 @@ public final class BiomeCatalog {
                 surfaceDetail,
                 detachedTree,
                 new Material(biome.topBlock, biome.field_150604_aj),
-                new Material(biome.fillerBlock, surface == RED_SAND || surface == MESA ? 1 : 0),
+                new Material(biome.fillerBlock, Math.max(0, surface.sandMetadata())),
                 family,
-                secondaryFamilies);
+                secondaryFamilies,
+                terrainCategory);
         }
 
         public boolean usesSlope() {
-            return surface == MESA || surface == CANYON
+            return surface == ROCKY_SAND || surface == ROCKY_RED_SAND
+                || surface == MESA
+                || surface == LUSH_RED_MESA_CANYON
+                || surface == CANYON
                 || surface == OASIS
                 || surface == RED_OASIS
                 || surface == GRASS_CANYON
@@ -157,42 +232,24 @@ public final class BiomeCatalog {
     }
 
     private static volatile BiomeCatalog active;
-    private final Map<Climate, Map<Placement, List<Variant>>> pools;
+    private final Map<LegacyBiomePool, Map<Placement, List<Variant>>> pools;
+    private final List<Variant> unassignedVariants;
     private final int structureReach;
-    private final Map<BiomeGenBase, Set<Climate>> biomeClimates;
-    private final Map<BiomeFamilies, Set<BiomeGenBase>> familyMembers;
 
-    private BiomeCatalog(Map<Climate, Map<Placement, List<Variant>>> pools) {
+    private BiomeCatalog(Map<LegacyBiomePool, Map<Placement, List<Variant>>> pools, List<Variant> unassignedVariants) {
+        this.unassignedVariants = Collections.unmodifiableList(unassignedVariants);
         pools.values()
             .forEach(
                 placements -> placements.replaceAll((placement, variants) -> Collections.unmodifiableList(variants)));
         pools.replaceAll((climate, placements) -> Collections.unmodifiableMap(placements));
         this.pools = Collections.unmodifiableMap(pools);
 
-        Map<BiomeGenBase, Set<Climate>> climates = new HashMap<>();
-        Map<BiomeFamilies, Set<BiomeGenBase>> families = new EnumMap<>(BiomeFamilies.class);
-        pools.forEach(
-            (climate, placements) -> placements.values()
-                .forEach(pool -> {
-                    for (Variant variant : pool) {
-                        climates.computeIfAbsent(variant.biome(), ignored -> EnumSet.noneOf(Climate.class))
-                            .add(climate);
-                        if (variant.family() != null) {
-                            families.computeIfAbsent(variant.family(), ignored -> new LinkedHashSet<>())
-                                .add(variant.biome());
-                        }
-                    }
-                }));
-        climates.replaceAll((biome, membership) -> Collections.unmodifiableSet(membership));
-        biomeClimates = Collections.unmodifiableMap(climates);
-        families.replaceAll((family, members) -> Collections.unmodifiableSet(members));
-        familyMembers = Collections.unmodifiableMap(families);
-        structureReach = pools.values()
-            .stream()
-            .flatMap(
+        var registeredVariants = new ArrayList<>(unassignedVariants);
+        pools.values()
+            .forEach(
                 placements -> placements.values()
-                    .stream())
-            .flatMap(List::stream)
+                    .forEach(registeredVariants::addAll));
+        structureReach = registeredVariants.stream()
             .flatMap(
                 variant -> variant.extraStructures()
                     .stream())
@@ -205,35 +262,92 @@ public final class BiomeCatalog {
         return structureReach;
     }
 
-    public static Set<Climate> climatesFor(BiomeGenBase biome) {
+    public static Set<ClimateProfile> profilesFor(BiomeGenBase biome) {
         BiomeCatalog catalog = active;
-        return catalog == null ? Collections.emptySet()
-            : catalog.biomeClimates.getOrDefault(biome, Collections.emptySet());
-    }
-
-    public Set<BiomeGenBase> familyMembers(BiomeFamilies family) {
-        return familyMembers.getOrDefault(family, Collections.emptySet());
+        if (catalog == null) return Collections.emptySet();
+        Set<ClimateProfile> profiles = EnumSet.noneOf(ClimateProfile.class);
+        for (ClimateProfile profile : ClimateProfile.values()) {
+            for (BiomeFamily family : profile.families()) {
+                if (catalog.candidates(family)
+                    .stream()
+                    .anyMatch(
+                        candidate -> candidate.variant()
+                            .biome() == biome))
+                    profiles.add(profile);
+            }
+        }
+        return profiles;
     }
 
     public static BiomeCatalog active() {
         BiomeCatalog catalog = active;
-        if (catalog == null) throw new IllegalStateException("RWG3 biomes have not been registered");
+        if (catalog == null) throw new IllegalStateException("biomes have not been registered");
         return catalog;
     }
 
-    public static void register(int baseId) {
-        var bop = new BopBiomeSource();
+    @Desugar
+    public record CatalogBiome(String name, String generatorName, BiomeFamily family,
+        Set<BiomeFamily> secondaryFamilies, Surface surface, String source, int relativeBiomeId,
+        Map<LegacyBiomePool, Set<Placement>> placements, Set<Tag> tags, TerrainRegionKind terrainCategory,
+        boolean bopSource, boolean baseline) {}
+
+    /** Includes optional biome definitions for the standalone planner. */
+    public static List<CatalogBiome> catalogBiomes() {
+        List<CatalogBiome> biomes = new ArrayList<>();
+        for (BiomeCatalogEntry entry : entries(new BopBiomeSource(false))) {
+            Map<LegacyBiomePool, Set<Placement>> placements = new EnumMap<>(LegacyBiomePool.class);
+            for (Binding binding : entry.bindings()) {
+                for (LegacyBiomePool climate : binding.climates()) {
+                    placements.computeIfAbsent(climate, key -> EnumSet.noneOf(Placement.class))
+                        .add(binding.placement());
+                }
+            }
+            placements.replaceAll((climate, values) -> Collections.unmodifiableSet(values));
+            biomes.add(
+                new CatalogBiome(
+                    entry.name(),
+                    entry.generatorName(),
+                    entry.family(),
+                    entry.secondaryFamilies(),
+                    entry.surface(),
+                    entry.source()
+                        .name(),
+                    entry.relativeBiomeId(),
+                    Collections.unmodifiableMap(placements),
+                    entry.tags(),
+                    entry.terrainCategory(),
+                    entry.source()
+                        .bop(),
+                    entry.onlyNear() == null && entry.poolOnlyNear() == null));
+        }
+        biomes.sort(Comparator.comparing(CatalogBiome::name, String.CASE_INSENSITIVE_ORDER));
+        return Collections.unmodifiableList(biomes);
+    }
+
+    private static List<BiomeCatalogEntry> entries(BopBiomeSource support) {
         List<BiomeCatalogEntry> entries = new ArrayList<>();
-        entries.addAll(hotEntries(bop));
-        entries.addAll(coldEntries(bop));
-        entries.addAll(wetEntries(bop));
-        entries.add(tropics(bop));
+        entries.addAll(hotEntries(support));
+        entries.addAll(coldEntries(support));
+        entries.addAll(wetEntries(support));
+        entries.add(tropics(support));
+        Set<Integer> ids = new HashSet<>();
+        for (BiomeCatalogEntry entry : entries) {
+            if (!ids.add(entry.relativeBiomeId()))
+                throw new IllegalStateException("Duplicate biome ID " + entry.relativeBiomeId());
+        }
+        return entries;
+    }
+
+    public static void register(int baseId) {
+        List<BiomeCatalogEntry> entries = entries(new BopBiomeSource(true));
         entries.removeIf(
             entry -> entry.source()
                 .biome() == null);
 
         validateIds(baseId, entries);
-        Map<Climate, Map<Placement, List<Variant>>> pools = new EnumMap<>(Climate.class);
+        Map<LegacyBiomePool, Map<Placement, List<Variant>>> pools = new EnumMap<>(LegacyBiomePool.class);
+        List<Variant> unassignedVariants = new ArrayList<>();
+        Map<BiomeFamily, List<Candidate>> candidates = new EnumMap<>(BiomeFamily.class);
         for (BiomeCatalogEntry entry : entries) {
             BiomeGenBase source = entry.source()
                 .biome();
@@ -243,6 +357,9 @@ public final class BiomeCatalog {
                 source,
                 entry.surface());
             BiomeDictionary.registerBiomeType(biome, BiomeDictionary.getTypesForBiome(source));
+            if (entry.family() != null) entry.family()
+                .register(biome);
+            boolean firstBinding = true;
             for (Binding binding : entry.bindings()) {
                 Variant variant = new Variant(
                     binding.decorationSalt(),
@@ -257,15 +374,34 @@ public final class BiomeCatalog {
                     entry.surfaceDetail(),
                     entry.detachedTree(),
                     entry.family(),
-                    entry.secondaryFamilies());
-                for (Climate climate : binding.climates()) {
+                    entry.secondaryFamilies(),
+                    entry.terrainCategory());
+                if (firstBinding && entry.family() != null) {
+                    candidates.computeIfAbsent(entry.family(), ignored -> new ArrayList<>())
+                        .add(
+                            new Candidate(
+                                variant,
+                                entry.tags(),
+                                entry.onlyNear(),
+                                entry.preferredNear(),
+                                entry.poolOnlyNear(),
+                                entry.poolPreferredNear()));
+                    firstBinding = false;
+                }
+                if (binding.climates()
+                    .isEmpty()) unassignedVariants.add(variant);
+                for (LegacyBiomePool climate : binding.climates()) {
                     pools.computeIfAbsent(climate, ignored -> new EnumMap<>(Placement.class))
                         .computeIfAbsent(binding.placement(), ignored -> new ArrayList<>())
                         .add(variant);
                 }
             }
         }
-        active = new BiomeCatalog(pools);
+        candidates.replaceAll(BiomeCatalog::resolvePoolAffinities);
+        BiomeCatalog catalog = new BiomeCatalog(pools, unassignedVariants);
+        catalog.familyCandidates = Collections.unmodifiableMap(candidates);
+        ClimateProfile.validate(catalog);
+        active = catalog;
     }
 
     private static void validateIds(int baseId, List<BiomeCatalogEntry> entries) {
@@ -287,30 +423,40 @@ public final class BiomeCatalog {
         }
     }
 
-    private static BiomeCatalogEntry tropics(BopBiomeSource bop) {
-        return BiomeCatalogEntry.bop(118, "RWG3 Tropics", bop.resolve("tropics"))
-            .terrain(BiomeTerrain::marsh, BOP)
-            .bopTrees(12, 0)
-            .at(118, SMALL_ISLAND, HOT)
-            .at(119, SMALL, HOT)
+    private static BiomeCatalogEntry tropics(BopBiomeSource support) {
+        return BiomeCatalogEntry.builder(118, "Tropics", BOPBiome.TROPICS)
+            .terrain(Preset.MARSH, BOP)
+            .decorate(builder -> builder.bopTrees(12, 0))
+            .at(SMALL_ISLAND, HOT)
+            .atWithDecorationSalt(119, SMALL, HOT)
             // TODO: Give this Tropics variant its littoral placement.
-            .at(116, CORE, JUNGLE)
-            .at(117, SMALL_ISLAND, JUNGLE)
-            .build();
+            .atWithDecorationSalt(116, CORE, JUNGLE)
+            .atWithDecorationSalt(117, SMALL_ISLAND, JUNGLE)
+            .build(support);
     }
 
-    public List<Variant> demoVariants() {
+    private static final Comparator<Variant> DEMO_ORDER = Comparator
+        .comparing(Variant::family, Comparator.nullsLast(Comparator.naturalOrder()))
+        .thenComparing(variant -> variant.biome().biomeName, String.CASE_INSENSITIVE_ORDER)
+        .thenComparingInt(variant -> variant.biome().biomeID);
+
+    List<Variant> unassignedDemoVariants() {
+        List<Variant> variants = new ArrayList<>();
+        unassignedVariants.stream()
+            .sorted(DEMO_ORDER)
+            .forEach(variants::add);
+        return variants;
+    }
+
+    public List<Variant> demoVariants(List<LegacyBiomePool> climates) {
         Set<Integer> seen = new HashSet<>();
         List<Variant> variants = new ArrayList<>();
-        for (Climate climate : Climate.DISPLAY_ORDER) {
+        for (LegacyBiomePool climate : climates) {
             pools.getOrDefault(climate, Collections.emptyMap())
                 .values()
                 .stream()
                 .flatMap(List::stream)
-                .sorted(
-                    Comparator.comparing(Variant::family, Comparator.nullsLast(Comparator.naturalOrder()))
-                        .thenComparing(variant -> variant.biome().biomeName, String.CASE_INSENSITIVE_ORDER)
-                        .thenComparingInt(variant -> variant.biome().biomeID))
+                .sorted(DEMO_ORDER)
                 .filter(variant -> variant.biome() != BiomeGenBase.plains && seen.add(variant.biome().biomeID))
                 .forEach(variants::add);
         }
@@ -320,6 +466,13 @@ public final class BiomeCatalog {
     List<BiomeGenBase> spawnBiomes() {
         Set<BiomeGenBase> biomes = new LinkedHashSet<>();
         biomes.add(BiomeGenBase.plains);
+        for (ClimateProfile profile : ClimateProfile.values()) {
+            for (BiomeFamily family : profile.families()) {
+                for (Candidate candidate : candidates(family)) biomes.add(
+                    candidate.variant()
+                        .biome());
+            }
+        }
         for (Map<Placement, List<Variant>> placements : pools.values()) {
             for (List<Variant> pool : placements.values()) {
                 for (Variant variant : pool) biomes.add(variant.biome);
@@ -328,501 +481,578 @@ public final class BiomeCatalog {
         return new ArrayList<>(biomes);
     }
 
-    public Variant choose(Climate climate, Placement placement, long hash) {
-        Map<Placement, List<Variant>> placements = pools.get(climate);
-        List<Variant> pool = placements.getOrDefault(placement, placements.get(CORE));
-        return pool.get((int) Long.remainderUnsigned(hash, pool.size()));
+    private static List<BiomeCatalogEntry> hotEntries(BopBiomeSource support) {
+        BiomeTerrain.NamedRelief flats = grassland(70, 180, 7, 100, 38, 260, false);
+        BiomeTerrain.NamedRelief brushland = grassland(90, 180, 13, 100, 38, 260, true);
+
+        BiomeTerrain.NamedRelief dryCanyon = canyon(35);
+        BiomeTerrain.NamedRelief largeDunes = duneValley(300);
+        List<BiomeCatalogEntry> entries = new ArrayList<>(
+            Arrays.asList(
+                BiomeCatalogEntry.builder(33, "Hot Plains (Canyon)", VanillaBiome.SAVANNA)
+                    .terrain(dryCanyon, CANYON)
+                    .decorate(builder -> builder.structures(DesertRecipes.mossyRocksShrubsAndCacti()))
+                    .at(CORE, HOT)
+                    .atWithDecorationSalt(34, LARGE_ISLAND, HOT)
+                    .build(support),
+                BiomeCatalogEntry.builder(36, "Hot Forest 2", VanillaBiome.FOREST)
+                    .terrain(flats, GRASS)
+                    .decorate(builder -> builder.structures(ForestRecipes.mixedPineAndBroadleaf()))
+                    .at(CORE, HOT)
+                    .build(support),
+                BiomeCatalogEntry.builder(37, "Hot Forest 3", VanillaBiome.FOREST)
+                    .terrain(flats, GRASS)
+                    .decorate(builder -> builder.structures(ForestRecipes.mixedPineAndBroadleaf()))
+                    .at(CORE, HOT)
+                    .build(support),
+                BiomeCatalogEntry.builder(38, "Hot Forest 4", VanillaBiome.FOREST)
+                    .terrain(dryCanyon, CANYON)
+                    .decorate(builder -> builder.structures(DesertRecipes.heightBandedAcaciasAndCacti()))
+                    .at(CORE, HOT)
+                    .build(support),
+                BiomeCatalogEntry.builder(61, "Bog", BOPBiome.BOG)
+                    .terrain(Preset.MARSH, BOP)
+                    .decorate(builder -> builder.bopTrees(12, 0))
+                    .at(CORE, HOT)
+                    .build(support),
+                BiomeCatalogEntry.builder(64, "Brushland 1", BOPBiome.BRUSHLAND)
+                    .family(BiomeFamily.BRUSHLAND)
+                    .terrain(brushland, BOP_MIX)
+                    .decorate(builder -> builder.bopTrees(10, 0))
+                    .at(CORE, HOT)
+                    .build(support),
+                BiomeCatalogEntry.builder(65, "Brushland 2", BOPBiome.BRUSHLAND)
+                    .family(BiomeFamily.BRUSHLAND)
+                    .terrain(largeDunes, BOP_MIX)
+                    .decorate(builder -> builder.bopTrees(10, 0))
+                    .at(CORE, HOT)
+                    .build(support),
+                BiomeCatalogEntry.builder(66, "Canyon", BOPBiome.CANYON)
+                    .terrain(dryCanyon, CANYON)
+                    .decorate(builder -> builder.bopTrees(3, 0))
+                    .at(CORE, HOT)
+                    .build(support),
+                BiomeCatalogEntry.builder(67, "Chaparral", BOPBiome.CHAPARRAL)
+                    .terrain(brushland, BOP_MIX)
+                    .decorate(builder -> builder.bopTrees(8, 0))
+                    .at(COLD_BORDER, HOT)
+                    .build(support),
+                BiomeCatalogEntry.builder(74, "Deciduous Forest", BOPBiome.DECIDUOUS_FOREST)
+                    .terrain(Preset.HIGHLAND, BOP_ROCKY)
+                    .decorate(builder -> builder.bopTrees(18, 0))
+                    .at(CORE, HOT)
+                    .build(support),
+                BiomeCatalogEntry.builder(76, "Fen", BOPBiome.FEN)
+                    .terrain(Preset.HIGHLAND, BOP)
+                    .decorate(builder -> builder.bopTrees(10, 0))
+                    .at(CORE, HOT)
+                    .build(support),
+                BiomeCatalogEntry.builder(83, "Heathland", BOPBiome.HEATHLAND)
+                    .terrain(largeDunes, BOP_MIX)
+                    .decorate(builder -> builder.bopTrees(3, 0))
+                    .at(CORE, HOT)
+                    .build(support),
+                // TODO: Restore BOP's taiga and broadleaf tree mix for the marsh.
+                BiomeCatalogEntry.builder(89, "Land of Lakes Marsh", BOPBiome.LAND_OF_LAKES_MARSH)
+                    .terrain(brushland, BOP)
+                    .decorate(builder -> builder.points(WETLAND))
+                    .at(HOT_BORDER, HOT)
+                    .build(support),
+                BiomeCatalogEntry.builder(91, "Lush Desert", BOPBiome.LUSH_DESERT)
+                    .terrain(brushland, BOP_MIX)
+                    .decorate(builder -> builder.bopTrees(6, 20))
+                    .at(CORE, HOT)
+                    .build(support),
+                BiomeCatalogEntry.builder(96, "Mountain", BOPBiome.MOUNTAIN)
+                    .terrain(Preset.MOUNTAIN, BOP_ROCKY)
+                    .decorate(builder -> builder.bopTrees(2, 0))
+                    .at(CORE, HOT)
+                    .build(support),
+                // TODO: Match BOP's palm attempt count and restore the Oasis understory.
+                BiomeCatalogEntry.builder(97, "Oasis 3", BOPBiome.OASIS)
+                    .terrain(Preset.MARSH, BOP)
+                    .decorate(builder -> builder.points(PALMS))
+                    .decorate(builder -> builder.detachedTree(BopDecorators.palm()))
+                    .at(SMALL, HOT)
+                    .build(support),
+                BiomeCatalogEntry.builder(99, "Outback", BOPBiome.OUTBACK)
+                    .terrain(largeDunes, BOP_MIX)
+                    .decorate(builder -> builder.bopTrees(3, 4))
+                    .at(CORE, HOT)
+                    .build(support),
+                BiomeCatalogEntry.builder(101, "Prairie", BOPBiome.PRAIRIE)
+                    .terrain(brushland, BOP_MIX)
+                    .decorate(builder -> builder.bopTrees(1, 0))
+                    .at(CORE, HOT)
+                    .build(support),
+                BiomeCatalogEntry.builder(109, "Shrubland", BOPBiome.SHRUBLAND)
+                    .terrain(brushland, BOP)
+                    .decorate(builder -> builder.bopTrees(1, 0))
+                    .at(CORE, HOT)
+                    .build(support)));
+        entries.addAll(updatedHotEntries(support));
+        entries.sort(Comparator.comparingInt(BiomeCatalogEntry::relativeBiomeId));
+        return entries;
     }
 
-    private static List<BiomeCatalogEntry> hotEntries(BopBiomeSource bop) {
-        BiomeTerrain.Relief flats = grassland(70, 180, 7, 100, 38, 260, false);
-        BiomeTerrain.Relief brushland = grassland(90, 180, 13, 100, 38, 260, true);
-        BiomeTerrain.Relief highHills = hills(230, 120, 0);
-        BiomeTerrain.Relief dryCanyon = canyon(35);
-        BiomeTerrain.Relief largeDunes = duneValley(300);
-        BiomeTerrain.Relief oasisHills = hills(230, 120, 20, 60, -5);
-        return Arrays.asList(
-            BiomeCatalogEntry.builder(28, "RWG3 Hot Plains 1", BiomeGenBase.savanna)
-                .family(BiomeFamilies.HOT_PLAINS)
-                .terrain(flats, GRASS)
-                .structures(DesertRecipes.acaciaGroves(DesertRecipes.GrovePattern.NOISE_PEAKS))
-                .at(28, CORE, HOT)
-                .build(),
-            BiomeCatalogEntry.builder(29, "RWG3 Hot Plains 2", BiomeGenBase.savanna)
-                .family(BiomeFamilies.HOT_PLAINS)
-                .terrain(BiomeTerrain::grasslandMountains, ROCKY)
-                .structures(DesertRecipes.acaciaGroves(DesertRecipes.GrovePattern.OFFSET_NOISE_BANDS))
-                .at(29, CORE, HOT)
-                .build(),
-            BiomeCatalogEntry.builder(30, "RWG3 Hot Plains 3", BiomeGenBase.savanna)
-                .family(BiomeFamilies.HOT_PLAINS)
-                .secondaryFamilies(BiomeFamilies.WEIRD)
-                .terrain(largeDunes, GRASS)
-                .structures(DesertRecipes.sparseAcaciaAndCacti(2, 22, 30, 36, 0, 160, 90))
-                .at(30, CORE, HOT)
-                .build(),
-            BiomeCatalogEntry.builder(31, "RWG3 Hot Plains 4", BiomeGenBase.savanna)
-                .family(BiomeFamilies.HOT_PLAINS)
-                .terrain(highHills, ROCKY)
-                .structures(DesertRecipes.noiseGatedShrubsAndCacti(10, 0, 160))
-                .at(31, CORE, HOT)
-                .build(),
-            BiomeCatalogEntry.builder(32, "RWG3 Hot Plains 5", BiomeGenBase.savanna)
-                .family(BiomeFamilies.HOT_PLAINS)
-                .terrain(highHills, ROCKY)
-                .structures(DesertRecipes.noiseGatedShrubsAndCacti(70, 64, 64))
-                .at(32, CORE, HOT)
-                .build(),
-            BiomeCatalogEntry.builder(33, "RWG3 Hot Plains (Canyon)", BiomeGenBase.savanna)
-                .terrain(dryCanyon, CANYON)
-                .structures(DesertRecipes.mossyRocksShrubsAndCacti())
-                .at(33, CORE, HOT)
-                .at(34, LARGE_ISLAND, HOT)
-                .build(),
-            BiomeCatalogEntry.builder(35, "RWG3 Hot Forest 1", BiomeGenBase.forest)
-                .terrain(duneValley(220), Surface.DUNE_FOREST)
-                .structures(DesertRecipes.patchyBranchingTreesAndCacti())
-                .at(35, CORE, HOT)
-                .build(),
-            BiomeCatalogEntry.builder(36, "RWG3 Hot Forest 2", BiomeGenBase.forest)
-                .terrain(flats, GRASS)
-                .structures(ForestRecipes.mixedPineAndBroadleaf())
-                .at(36, CORE, HOT)
-                .build(),
-            BiomeCatalogEntry.builder(37, "RWG3 Hot Forest 3", BiomeGenBase.forest)
-                .terrain(flats, GRASS)
-                .structures(ForestRecipes.mixedPineAndBroadleaf())
-                .at(37, CORE, HOT)
-                .build(),
-            BiomeCatalogEntry.builder(38, "RWG3 Hot Forest 4", BiomeGenBase.forest)
-                .terrain(dryCanyon, CANYON)
-                .structures(DesertRecipes.heightBandedAcaciasAndCacti())
-                .at(38, CORE, HOT)
-                .build(),
-            BiomeCatalogEntry.builder(39, "RWG3 Hot Desert 1", BiomeGenBase.mesa)
-                .family(BiomeFamilies.RED_DESERT)
-                .terrain(BiomeTerrain::mesa, MESA)
-                .structures(DesertRecipes.sporadicWideAcaciasAndCacti())
-                .at(39, CORE, HOT)
-                .build(),
-            BiomeCatalogEntry.builder(40, "RWG3 Hot Desert 2", BiomeGenBase.desert)
-                .family(BiomeFamilies.DESERT)
-                .terrain(hills(150, 50, 0), SAND)
-                .structures(DesertRecipes.sparseAcaciaAndCacti(4, 28, 4, 5, 64, 64, 120))
-                .at(40, CORE, HOT)
-                .build(),
-            BiomeCatalogEntry.builder(41, "RWG3 Hot Desert 3", BiomeGenBase.desert)
-                .family(BiomeFamilies.DESERT)
-                .terrain(highHills, SAND)
-                .structures(DesertRecipes.sparseAcaciaAndCacti(2, 28, 4, 12, 0, 160, 120))
-                .at(41, CORE, HOT)
-                .build(),
-            BiomeCatalogEntry.builder(42, "RWG3 Hot Desert 4", BiomeGenBase.desert)
-                .family(BiomeFamilies.DESERT)
-                .terrain(BiomeTerrain::dunes, SAND)
-                .structures(DesertRecipes.sparseAcaciaAndCacti(2, 28, 4, 12, 0, 160, 160))
-                .at(42, CORE, HOT)
-                .build(),
-            BiomeCatalogEntry.builder(43, "RWG3 Hot Desert 5", BiomeGenBase.mesa)
-                .family(BiomeFamilies.RED_DESERT)
-                .terrain(highHills, RED_SAND)
-                .structures(DesertRecipes.sparseAcaciaAndCacti(2, 28, 4, 12, 0, 160, 120))
-                .at(43, CORE, HOT)
-                .build(),
-            BiomeCatalogEntry.builder(44, "RWG3 Hot Desert 6", BiomeGenBase.mesa)
-                .family(BiomeFamilies.RED_DESERT)
-                .terrain(BiomeTerrain::mesa, MESA)
-                .structures(DesertRecipes.shrubsAndMixedCacti())
-                .at(44, CORE, HOT)
-                .build(),
-            BiomeCatalogEntry.builder(45, "RWG3 Oasis 1", BiomeGenBase.jungle)
-                .family(BiomeFamilies.DESERT)
-                .terrain(oasisHills, Surface.OASIS)
-                .structures(DesertRecipes.shrubsAndCacti(4, 71, 6))
-                .at(45, SMALL, HOT)
-                .build(),
-            BiomeCatalogEntry.builder(46, "RWG3 Oasis 2", BiomeGenBase.jungle)
-                .family(BiomeFamilies.RED_DESERT)
-                .terrain(oasisHills, Surface.RED_OASIS)
-                .structures(DesertRecipes.shrubsAndCacti(3, 120, 0))
-                .at(46, SMALL, HOT)
-                .build(),
-            BiomeCatalogEntry.bop(61, "RWG3 Bog", bop.resolve("bog"))
-                .terrain(BiomeTerrain::marsh, BOP)
-                .bopTrees(12, 0)
-                .at(61, CORE, HOT)
-                .build(),
-            BiomeCatalogEntry.bop(64, "RWG3 Brushland 1", bop.resolve("brushland"))
-                .family(BiomeFamilies.BRUSHLAND)
-                .terrain(brushland, BOP_MIX)
-                .bopTrees(10, 0)
-                .at(64, CORE, HOT)
-                .build(),
-            BiomeCatalogEntry.bop(65, "RWG3 Brushland 2", bop.resolve("brushland"))
-                .family(BiomeFamilies.BRUSHLAND)
-                .terrain(largeDunes, BOP_MIX)
-                .bopTrees(10, 0)
-                .at(65, CORE, HOT)
-                .build(),
-            BiomeCatalogEntry.bop(66, "RWG3 Canyon", bop.resolve("canyon"))
-                .terrain(dryCanyon, CANYON)
-                .bopTrees(3, 0)
-                .at(66, CORE, HOT)
-                .build(),
-            BiomeCatalogEntry.bop(67, "RWG3 Chaparral", bop.resolve("chaparral"))
-                .terrain(brushland, BOP_MIX)
-                .bopTrees(8, 0)
-                .at(67, COLD_BORDER, HOT)
-                .build(),
-            BiomeCatalogEntry.bop(74, "RWG3 Deciduous Forest", bop.resolve("deciduousForest"))
-                .terrain(BiomeTerrain::highland, BOP_ROCKY)
-                .bopTrees(18, 0)
-                .at(74, CORE, HOT)
-                .build(),
-            BiomeCatalogEntry.bop(76, "RWG3 Fen", bop.resolve("fen"))
-                .terrain(BiomeTerrain::highland, BOP)
-                .bopTrees(10, 0)
-                .at(76, CORE, HOT)
-                .build(),
-            BiomeCatalogEntry.bop(83, "RWG3 Heathland", bop.resolve("heathland"))
-                .terrain(largeDunes, BOP_MIX)
-                .bopTrees(3, 0)
-                .at(83, CORE, HOT)
-                .build(),
-            // TODO: Restore BOP's taiga and broadleaf tree mix for the marsh.
-            BiomeCatalogEntry.bop(89, "RWG3 Land of Lakes Marsh", bop.resolve("landOfLakesMarsh"))
-                .terrain(brushland, BOP)
-                .points(WETLAND)
-                .at(89, HOT_BORDER, HOT)
-                .build(),
-            BiomeCatalogEntry.bop(91, "RWG3 Lush Desert", bop.resolve("lushDesert"))
-                .terrain(brushland, BOP_MIX)
-                .bopTrees(6, 20)
-                .at(91, CORE, HOT)
-                .build(),
-            BiomeCatalogEntry.bop(96, "RWG3 Mountain", bop.resolve("mountain"))
-                .terrain(BiomeTerrain::mountain, BOP_ROCKY)
-                .bopTrees(2, 0)
-                .at(96, CORE, HOT)
-                .build(),
-            // TODO: Match BOP's palm attempt count and restore the Oasis understory.
-            BiomeCatalogEntry.bop(97, "RWG3 Oasis 3", bop.resolve("oasis"))
-                .terrain(BiomeTerrain::marsh, BOP)
-                .points(PALMS)
-                .detachedTree(BopDecorators.palm())
-                .at(97, SMALL, HOT)
-                .build(),
-            BiomeCatalogEntry.bop(99, "RWG3 Outback", bop.resolve("outback"))
-                .terrain(largeDunes, BOP_MIX)
-                .bopTrees(3, 4)
-                .at(99, CORE, HOT)
-                .build(),
-            BiomeCatalogEntry.bop(101, "RWG3 Prairie", bop.resolve("prairie"))
-                .terrain(brushland, BOP_MIX)
-                .bopTrees(1, 0)
-                .at(101, CORE, HOT)
-                .build(),
-            BiomeCatalogEntry.bop(109, "RWG3 Shrubland", bop.resolve("shrubland"))
-                .terrain(brushland, BOP)
-                .bopTrees(1, 0)
-                .at(109, CORE, HOT)
-                .build());
+    private static List<BiomeCatalogEntry> updatedHotEntries(BopBiomeSource support) {
+        return new Entries(support).register(
+            builder(28, "Acacia Hills", VanillaBiome.SAVANNA).family(BiomeFamily.ACACIA_FOREST)
+                .terrainCategory(TerrainRegionKind.HILL)
+                .terrain(grassland(70, 180, 7, 100, 38, 260, false), GRASS)
+                .decorate(
+                    builder -> builder.structures(DesertRecipes.acaciaGroves(DesertRecipes.GrovePattern.NOISE_PEAKS)))
+                .decorate(builder -> builder.surfaceDetail(DesertRecipes.savannaGroundCover(false, 4, false)))
+                .at(CORE, HOT))
+            .register(
+                builder(29, "Acacia Mountains", VanillaBiome.SAVANNA).family(BiomeFamily.ACACIA_FOREST)
+                    .terrainCategory(TerrainRegionKind.MOUNTAIN)
+                    .terrain(Preset.ACACIA_MOUNTAINS, ROCKY)
+                    .decorate(
+                        builder -> builder
+                            .structures(DesertRecipes.acaciaGroves(DesertRecipes.GrovePattern.OFFSET_NOISE_BANDS)))
+                    .decorate(builder -> builder.surfaceDetail(DesertRecipes.savannaGroundCover(false, 4, true)))
+                    .at(CORE, HOT))
+            .register(
+                builder(31, "Dry Acacia Mountains", VanillaBiome.SAVANNA).family(BiomeFamily.ACACIA_FOREST)
+                    .terrainCategory(TerrainRegionKind.MOUNTAIN)
+                    .terrain(Preset.DRY_ACACIA_MOUNTAINS, ROCKY)
+                    .decorate(builder -> builder.structures(DesertRecipes.noiseGatedShrubsAndCacti(5, 0, 160)))
+                    .decorate(builder -> builder.surfaceDetail(DesertRecipes.savannaGroundCover(true, 1, false)))
+                    .at(CORE, HOT))
+            .register(
+                builder(32, "Acacia Plains", VanillaBiome.SAVANNA).family(BiomeFamily.ACACIA_FOREST)
+                    .terrainCategory(TerrainRegionKind.PLAIN)
+                    .terrain(Preset.ACACIA_PLAINS, GRASS)
+                    .decorate(
+                        builder -> builder
+                            .structures(DesertRecipes.acaciaGroves(DesertRecipes.GrovePattern.NOISE_PEAKS, 4 / 1.3)))
+                    .decorate(builder -> builder.surfaceDetail(DesertRecipes.savannaGroundCover(false, 16, false)))
+                    .at(CORE, HOT))
+            .register(
+                builder(50, "Desertic Plains", VanillaBiome.DESERT).tags(Tag.WHITE_SAND)
+                    .terrainCategory(TerrainRegionKind.PLAIN)
+                    .family(BiomeFamily.DESERT)
+                    .terrain(Preset.DESERT_PLAINS, SAND)
+                    .decorate(base -> base.structures(DesertRecipes.sparsePlainsCacti()))
+                    .withVariant(
+                        51,
+                        "Desertic Red Plains",
+                        base -> base.tags(Tag.RED_SAND)
+                            .source(VanillaBiome.MESA)
+                            .family(BiomeFamily.RED_DESERT)
+                            .terrain(Preset.DESERT_PLAINS, RED_SAND))
+                    .withVariant(
+                        52,
+                        "Desertic Mesa Plains",
+                        base -> base.tags(Tag.RED_SAND)
+                            .source(VanillaBiome.MESA)
+                            .family(BiomeFamily.RED_DESERT)
+                            .family(BiomeFamily.RED_DESERT_MESA)
+                            .terrain(Preset.MESA_PLAINS, MESA)))
+            .register(
+                builder(35, "Desertic Dune Oasis", VanillaBiome.FOREST).tags(Tag.WHITE_SAND, Tag.OASIS)
+                    .terrainCategory(TerrainRegionKind.HILL)
+                    .family(BiomeFamily.DESERT)
+                    .terrain(Preset.OASIS_DUNES, DUNE_OASIS)
+                    .decorate(
+                        base -> base
+                            .structures(
+                                DesertRecipes.sparseAcaciaAndCacti(2, 0, 4, 0, 0, 160, 160),
+                                DesertRecipes.sparsePlainsCacti())
+                            .surfaceDetail(DesertRecipes.oasisGroundCover(!base.hasTag(Tag.RED_SAND))))
+                    .withVariant(
+                        49,
+                        "Desertic Red Dune Oasis",
+                        base -> base.tags(Tag.RED_SAND)
+                            .family(BiomeFamily.RED_DESERT)
+                            .terrain(Preset.OASIS_DUNES, RED_DUNE_OASIS)))
+            .register(
+                builder(42, "Desertic Dunes", VanillaBiome.DESERT).tags(Tag.WHITE_SAND)
+                    .terrainCategory(TerrainRegionKind.HILL)
+                    .family(BiomeFamily.DESERT)
+                    .terrain(Preset.DUNES, SAND)
+                    .decorate(
+                        builder -> builder.structures(DesertRecipes.sparseAcaciaAndCacti(0, 28, 4, 12, 0, 160, 160)))
+                    .withVariant(
+                        48,
+                        "Desertic Red Dunes",
+                        base -> base.tags(Tag.RED_SAND)
+                            .source(VanillaBiome.MESA)
+                            .family(BiomeFamily.RED_DESERT)
+                            .terrain(Preset.DUNES, RED_SAND)
+                            .replaceDecorations(
+                                config -> config
+                                    .structures(DesertRecipes.sparseAcaciaAndCacti(2, 28, 4, 12, 0, 160, 160)))))
+            .register(
+                builder(39, "Desertic Red Mesa", VanillaBiome.MESA).tags(Tag.RED_SAND)
+                    .terrainCategory(TerrainRegionKind.HILL)
+                    .family(BiomeFamily.RED_DESERT_MESA)
+                    .terrain(Preset.MESA, MESA)
+                    .decorate(builder -> builder.structures(DesertRecipes.sporadicWideAcaciasAndCacti()))
+                    .withVariant(
+                        40,
+                        "Lush Red Mesa Canyon",
+                        base -> base.source(VanillaBiome.JUNGLE)
+                            .tags(Tag.OASIS)
+                            .terrainCategory(TerrainRegionKind.MOUNTAIN)
+                            .terrain(Preset.LUSH_RED_MESA_CANYON, Surface.LUSH_RED_MESA_CANYON)
+                            .decorate(config -> config.surfaceDetail(DesertRecipes.oasisGroundCover(false)))))
+            .register(
+                builder(41, "Desertic Mountain", VanillaBiome.DESERT).tags(Tag.WHITE_SAND)
+                    .terrainCategory(TerrainRegionKind.MOUNTAIN)
+                    .family(BiomeFamily.DESERT)
+                    .terrain(Preset.DESERT_MOUNTAINS, ROCKY_SAND)
+                    .decorate(
+                        builder -> builder.structures(DesertRecipes.sparseAcaciaAndCacti(2, 28, 4, 12, 0, 160, 120)))
+                    .withVariant(
+                        43,
+                        "Desertic Red Mountains",
+                        base -> base.tags(Tag.RED_SAND)
+                            .source(VanillaBiome.MESA)
+                            .family(BiomeFamily.RED_DESERT)
+                            .terrain(Preset.DESERT_MOUNTAINS, ROCKY_RED_SAND))
+                    .withVariant(
+                        45,
+                        "Desertic Mountain Oasis",
+                        base -> base.tags(Tag.OASIS)
+                            .source(VanillaBiome.JUNGLE)
+                            .family(BiomeFamily.DESERT)
+                            .terrain(Preset.OASIS_MOUNTAINS, Surface.OASIS)
+                            .replaceDecorations(
+                                config -> config.structures(DesertRecipes.shrubsAndCacti(4, 71, 6))
+                                    .surfaceDetail(DesertRecipes.oasisGroundCover(true))))
+                    .withVariant(
+                        46,
+                        "Desertic Red Mountain Oasis",
+                        base -> base.tags(Tag.RED_SAND, Tag.OASIS)
+                            .source(VanillaBiome.JUNGLE)
+                            .family(BiomeFamily.RED_DESERT)
+                            .terrain(Preset.OASIS_MOUNTAINS, Surface.RED_OASIS)
+                            .replaceDecorations(
+                                config -> config.structures(DesertRecipes.shrubsAndCacti(3, 120, 0))
+                                    .surfaceDetail(DesertRecipes.oasisGroundCover(false)))))
+            .build();
     }
 
-    private static List<BiomeCatalogEntry> coldEntries(BopBiomeSource bop) {
-        BiomeTerrain.Relief hilly = hills(230, 120, 0);
-        BiomeTerrain.Relief flatLakes = BiomeTerrain::flatLakes;
-        BiomeTerrain.Relief mountainRiver = BiomeTerrain::mountain;
-        BiomeTerrain.Relief spikes = BiomeTerrain::mountainSpikes;
-        BiomeTerrain.Relief highland = BiomeTerrain::highland;
+    private static final class Entries {
+
+        private final List<BiomeCatalogEntry> entries = new ArrayList<>();
+
+        private final BopBiomeSource support;
+
+        Entries(BopBiomeSource support) {
+            this.support = support;
+        }
+
+        Entries register(BiomeCatalogEntry.Builder entry) {
+            entries.addAll(entry.buildEntries(support));
+            return this;
+        }
+
+        List<BiomeCatalogEntry> build() {
+            return Collections.unmodifiableList(new ArrayList<>(entries));
+        }
+    }
+
+    private static List<BiomeCatalogEntry> coldEntries(BopBiomeSource support) {
+        BiomeTerrain.NamedRelief hilly = hills(230, 120, 0);
         return Arrays.asList(
-            BiomeCatalogEntry.builder(149, "RWG3 Cold Plains 1", BiomeGenBase.extremeHills)
-                .terrain(BiomeTerrain::dryMountain, TUNDRA)
-                .structures(ForestRecipes.sparseConifers(ForestRecipes.ConiferLayout.HEIGHT_LIMITED, 20))
-                .at(21, CORE, COLD, TEMPERATE)
-                .build(),
-            BiomeCatalogEntry.builder(150, "RWG3 Cold Plains 2", BiomeGenBase.extremeHills)
-                .terrain(flatLakes, TUNDRA)
-                .structures(ForestRecipes.sparseConifers(ForestRecipes.ConiferLayout.OPEN, 25))
-                .at(22, CORE, COLD, TEMPERATE)
-                .build(),
-            BiomeCatalogEntry.builder(151, "RWG3 Cold Forest 1", BiomeGenBase.taiga)
-                .family(BiomeFamilies.TAIGA)
-                .terrain(mountainRiver, FOREST_FLOOR)
-                .structures(ForestRecipes.pineAndSpruce(ForestRecipes.ConiferLayout.HEIGHT_LIMITED, 100))
-                .at(23, CORE, COLD, TEMPERATE)
-                .build(),
-            BiomeCatalogEntry.builder(152, "RWG3 Cold Forest 2", BiomeGenBase.taiga)
-                .family(BiomeFamilies.TAIGA)
-                .terrain(flatLakes, TUNDRA)
-                .structures(ForestRecipes.pineAndSpruce(ForestRecipes.ConiferLayout.OPEN, 128))
-                .at(24, CORE, COLD, TEMPERATE)
-                .build(),
-            BiomeCatalogEntry.builder(153, "RWG3 Cold Forest 3", BiomeGenBase.taiga)
-                .family(BiomeFamilies.TAIGA)
+            BiomeCatalogEntry.builder(149, "Cold Plains 1", VanillaBiome.EXTREME_HILLS)
+                .terrain(Preset.DRY_MOUNTAIN, TUNDRA)
+                .decorate(
+                    builder -> builder
+                        .structures(ForestRecipes.sparseConifers(ForestRecipes.ConiferLayout.HEIGHT_LIMITED, 20)))
+                .atWithDecorationSalt(21, CORE, COLD, TEMPERATE)
+                .build(support),
+            BiomeCatalogEntry.builder(150, "Cold Plains 2", VanillaBiome.EXTREME_HILLS)
+                .terrain(Preset.FLAT_LAKES, TUNDRA)
+                .decorate(
+                    builder -> builder.structures(ForestRecipes.sparseConifers(ForestRecipes.ConiferLayout.OPEN, 25)))
+                .atWithDecorationSalt(22, CORE, COLD, TEMPERATE)
+                .build(support),
+            BiomeCatalogEntry.builder(151, "Cold Forest 1", VanillaBiome.TAIGA)
+                .family(BiomeFamily.TAIGA)
+                .terrain(Preset.MOUNTAIN, FOREST_FLOOR)
+                .decorate(
+                    builder -> builder
+                        .structures(ForestRecipes.pineAndSpruce(ForestRecipes.ConiferLayout.HEIGHT_LIMITED, 100)))
+                .atWithDecorationSalt(23, CORE, COLD, TEMPERATE)
+                .build(support),
+            BiomeCatalogEntry.builder(152, "Cold Forest 2", VanillaBiome.TAIGA)
+                .family(BiomeFamily.TAIGA)
+                .terrain(Preset.FLAT_LAKES, TUNDRA)
+                .decorate(
+                    builder -> builder.structures(ForestRecipes.pineAndSpruce(ForestRecipes.ConiferLayout.OPEN, 128)))
+                .atWithDecorationSalt(24, CORE, COLD, TEMPERATE)
+                .build(support),
+            BiomeCatalogEntry.builder(153, "Cold Forest 3", VanillaBiome.TAIGA)
+                .family(BiomeFamily.TAIGA)
                 .terrain(hills(230, 120, 90), FOREST_FLOOR)
-                .structures(ForestRecipes.tallPineGroves(ForestRecipes.RedwoodDensity.LIGHT))
-                .at(25, CORE, COLD, TEMPERATE)
-                .build(),
-            BiomeCatalogEntry.builder(154, "RWG3 Cold Forest 4", BiomeGenBase.taiga)
-                .family(BiomeFamilies.TAIGA)
+                .decorate(
+                    builder -> builder.structures(ForestRecipes.tallPineGroves(ForestRecipes.RedwoodDensity.LIGHT)))
+                .atWithDecorationSalt(25, CORE, COLD, TEMPERATE)
+                .build(support),
+            BiomeCatalogEntry.builder(154, "Cold Forest 4", VanillaBiome.TAIGA)
+                .family(BiomeFamily.TAIGA)
                 .terrain(hilly, FOREST_FLOOR)
-                .structures(ForestRecipes.tallPineGroves(ForestRecipes.RedwoodDensity.DENSE))
-                .at(26, CORE, COLD, TEMPERATE)
-                .build(),
-            BiomeCatalogEntry.builder(155, "RWG3 Cold Forest 5", BiomeGenBase.taiga)
-                .family(BiomeFamilies.TAIGA)
+                .decorate(
+                    builder -> builder.structures(ForestRecipes.tallPineGroves(ForestRecipes.RedwoodDensity.DENSE)))
+                .atWithDecorationSalt(26, CORE, COLD, TEMPERATE)
+                .build(support),
+            BiomeCatalogEntry.builder(155, "Cold Forest 5", VanillaBiome.TAIGA)
+                .family(BiomeFamily.TAIGA)
                 .terrain(grassland(70, 180, 7, 100, 38, 260, false), FOREST_FLOOR)
-                .structures(ForestRecipes.tallPineGroves(ForestRecipes.RedwoodDensity.LOW_DENSITY))
-                .at(27, CORE, COLD, TEMPERATE)
-                .build(),
-            BiomeCatalogEntry.builder(175, "RWG3 Temperate Forest 1", BiomeGenBase.forest)
+                .decorate(
+                    builder -> builder
+                        .structures(ForestRecipes.tallPineGroves(ForestRecipes.RedwoodDensity.LOW_DENSITY)))
+                .atWithDecorationSalt(27, CORE, COLD, TEMPERATE)
+                .build(support),
+            BiomeCatalogEntry.builder(175, "Temperate Forest 1", VanillaBiome.FOREST)
                 .terrain(hilly, ROCKY)
-                .structures(ForestRecipes.broadleafPatches())
-                .at(47, CORE, COLD, TEMPERATE)
-                .build(),
-            BiomeCatalogEntry.builder(176, "RWG3 Temperate Forest 2", BiomeGenBase.forest)
-                .terrain(mountainRiver, ROCKY)
-                .structures(ForestRecipes.broadleafPatches())
-                .at(48, CORE, COLD, TEMPERATE)
-                .build(),
-            BiomeCatalogEntry.builder(185, "RWG3 Sunflower Plains", BiomeGenBase.getBiome(129))
-                .terrain(BiomeTerrain::marsh, GRASS)
-                .structures(VanillaRecipes.rarePumpkinPatches())
-                .surfaceDetail(VanillaRecipes.flowerAndGrassPatches())
-                .at(57, SMALL, COLD, TEMPERATE)
-                .build(),
-            BiomeCatalogEntry.bop(197, "RWG3 Cherry Blossom Grove", bop.resolve("cherryBlossomGrove"))
+                .decorate(builder -> builder.structures(ForestRecipes.broadleafPatches()))
+                .atWithDecorationSalt(47, CORE, COLD, TEMPERATE)
+                .build(support),
+            BiomeCatalogEntry.builder(176, "Temperate Forest 2", VanillaBiome.FOREST)
+                .terrain(Preset.MOUNTAIN, ROCKY)
+                .decorate(builder -> builder.structures(ForestRecipes.broadleafPatches()))
+                .atWithDecorationSalt(48, CORE, COLD, TEMPERATE)
+                .build(support),
+            BiomeCatalogEntry.builder(185, "Sunflower Plains", VanillaBiome.SUNFLOWER_PLAINS)
+                .terrain(Preset.MARSH, GRASS)
+                .decorate(builder -> builder.structures(VanillaRecipes.rarePumpkinPatches()))
+                .decorate(builder -> builder.surfaceDetail(VanillaRecipes.flowerAndGrassPatches()))
+                .atWithDecorationSalt(57, SMALL, COLD, TEMPERATE)
+                .build(support),
+            BiomeCatalogEntry.builder(197, "Cherry Blossom Grove", BOPBiome.CHERRY_BLOSSOM_GROVE)
                 .terrain(BiomeTerrain.highland(6, 120, 200, 1), BOP_ROCKY)
-                .bopTrees(3, 0)
-                .at(69, CORE, COLD, TEMPERATE)
-                .build(),
-            BiomeCatalogEntry.bop(198, "RWG3 Coniferous Forest", bop.resolve("coniferousForest"))
-                .family(BiomeFamilies.TAIGA)
-                .terrain(mountainRiver, BOP_ROCKY)
-                .bopTrees(8, 0)
-                .at(70, CORE, COLD, TEMPERATE)
-                .build(),
-            BiomeCatalogEntry.bop(200, "RWG3 Dead Forest", bop.resolve("deadForest"))
+                .decorate(builder -> builder.bopTrees(3, 0))
+                .atWithDecorationSalt(69, CORE, COLD, TEMPERATE)
+                .build(support),
+            BiomeCatalogEntry.builder(198, "Coniferous Forest", BOPBiome.CONIFEROUS_FOREST)
+                .family(BiomeFamily.TAIGA)
+                .terrain(Preset.MOUNTAIN, BOP_ROCKY)
+                .decorate(builder -> builder.bopTrees(8, 0))
+                .atWithDecorationSalt(70, CORE, COLD, TEMPERATE)
+                .build(support),
+            BiomeCatalogEntry.builder(200, "Dead Forest", BOPBiome.DEAD_FOREST)
                 .terrain(grassland(50, 180, 13, 100, 28, 260, true), BOP)
-                .bopTrees(3, 0)
-                .at(72, CORE, COLD, TEMPERATE)
-                .build(),
+                .decorate(builder -> builder.bopTrees(3, 0))
+                .atWithDecorationSalt(72, CORE, COLD, TEMPERATE)
+                .build(support),
             // TODO: Match BOP's sparse solids and move its flower-field recipe to surface detail.
-            BiomeCatalogEntry.bop(205, "RWG3 Flower Field", bop.resolve("flowerField"))
-                .terrain(BiomeTerrain::marsh, BOP)
-                .points(MEADOW)
-                .at(77, SMALL, COLD, TEMPERATE)
-                .build(),
+            BiomeCatalogEntry.builder(205, "Flower Field", BOPBiome.FLOWER_FIELD)
+                .terrain(Preset.MARSH, BOP)
+                .decorate(builder -> builder.points(MEADOW))
+                .atWithDecorationSalt(77, SMALL, COLD, TEMPERATE)
+                .build(support),
             // TODO: Port BOP's giant flower and shrub generators for the Garden island.
-            BiomeCatalogEntry.bop(209, "RWG3 Garden", bop.resolve("garden"))
-                .terrain(spikes, BOP)
-                .points(TEMPERATE_WOODS)
-                .at(81, SMALL_ISLAND, COLD, TEMPERATE)
-                .build(),
-            BiomeCatalogEntry.bop(210, "RWG3 Grove", bop.resolve("grove"))
+            BiomeCatalogEntry.builder(209, "Garden", BOPBiome.GARDEN)
+                .terrain(Preset.MOUNTAIN_SPIKES, BOP)
+                .decorate(builder -> builder.points(TEMPERATE_WOODS))
+                .atWithDecorationSalt(81, SMALL_ISLAND, COLD, TEMPERATE)
+                .build(support),
+            BiomeCatalogEntry.builder(210, "Grove", BOPBiome.GROVE)
                 .terrain(BiomeTerrain.highland(0, 140, 200, .3), BOP)
-                .bopTrees(3, 0)
-                .at(82, CORE, COLD, TEMPERATE)
-                .build(),
+                .decorate(builder -> builder.bopTrees(3, 0))
+                .atWithDecorationSalt(82, CORE, COLD, TEMPERATE)
+                .build(support),
             // TODO: Match BOP's Highland tree and shrub attempts and their terrain checks.
-            BiomeCatalogEntry.bop(212, "RWG3 Highland", bop.resolve("highland"))
+            BiomeCatalogEntry.builder(212, "Highland", BOPBiome.HIGHLAND)
                 .terrain(BiomeTerrain.highland(0, 140, 150, 1), BOP_ROCKY)
-                .points(MEADOW)
-                .at(84, CORE, COLD, TEMPERATE)
-                .build(),
+                .decorate(builder -> builder.points(MEADOW))
+                .atWithDecorationSalt(84, CORE, COLD, TEMPERATE)
+                .build(support),
             // TODO: Match BOP's Jade Cliffs decorator selection and cliff placement.
-            BiomeCatalogEntry.bop(213, "RWG3 Jade Cliffs", bop.resolve("jadeCliffs"))
+            BiomeCatalogEntry.builder(213, "Jade Cliffs", BOPBiome.JADE_CLIFFS)
                 .terrain(hilly, BOP_ROCKY)
-                .points(TAIGA)
-                .at(85, CORE, COLD, TEMPERATE)
-                .at(86, HOT_BORDER, COLD, TEMPERATE)
-                .build(),
+                .decorate(builder -> builder.points(TAIGA))
+                .atWithDecorationSalt(85, CORE, COLD, TEMPERATE)
+                .atWithDecorationSalt(86, HOT_BORDER, COLD, TEMPERATE)
+                .build(support),
             // TODO: Match BOP's Lavender Fields solid points and put lavender in surface detail.
-            BiomeCatalogEntry.bop(218, "RWG3 Lavender Fields", bop.resolve("lavenderFields"))
-                .terrain(spikes, BOP)
-                .points(MEADOW)
-                .at(90, CORE, COLD, TEMPERATE)
-                .build(),
-            BiomeCatalogEntry.bop(222, "RWG3 Maple Woods", bop.resolve("mapleWoods"))
-                .terrain(highland, BOP)
-                .bopTrees(9, 0)
-                .at(94, CORE, COLD, TEMPERATE)
-                .build(),
-            BiomeCatalogEntry.bop(223, "RWG3 Meadow", bop.resolve("meadow"))
-                .terrain(spikes, BOP)
-                .bopTrees(2, 0)
-                .at(95, COLD_BORDER, COLD, TEMPERATE)
-                .build(),
+            BiomeCatalogEntry.builder(218, "Lavender Fields", BOPBiome.LAVENDER_FIELDS)
+                .terrain(Preset.MOUNTAIN_SPIKES, BOP)
+                .decorate(builder -> builder.points(MEADOW))
+                .atWithDecorationSalt(90, CORE, COLD, TEMPERATE)
+                .build(support),
+            BiomeCatalogEntry.builder(222, "Maple Woods", BOPBiome.MAPLE_WOODS)
+                .terrain(Preset.HIGHLAND, BOP)
+                .decorate(builder -> builder.bopTrees(9, 0))
+                .atWithDecorationSalt(94, CORE, COLD, TEMPERATE)
+                .build(support),
+            BiomeCatalogEntry.builder(223, "Meadow", BOPBiome.MEADOW)
+                .terrain(Preset.MOUNTAIN_SPIKES, BOP)
+                .decorate(builder -> builder.bopTrees(2, 0))
+                .atWithDecorationSalt(95, COLD_BORDER, COLD, TEMPERATE)
+                .build(support),
             // TODO: Run BOP's three redwood generators with their original height and trunk variants.
-            BiomeCatalogEntry.bop(233, "RWG3 Redwood Forest", bop.resolve("redwoodForest"))
-                .family(BiomeFamilies.TAIGA)
+            BiomeCatalogEntry.builder(233, "Redwood Forest", BOPBiome.REDWOOD_FOREST)
+                .family(BiomeFamily.TAIGA)
                 .terrain(grassland(80, 180, 13, 100, 38, 260, true), BOP_ROCKY)
-                .points(GIANT_CONIFERS)
-                .at(105, CORE, COLD, TEMPERATE)
-                .build(),
+                .decorate(builder -> builder.points(GIANT_CONIFERS))
+                .atWithDecorationSalt(105, CORE, COLD, TEMPERATE)
+                .build(support),
             // TODO: Run BOP's seasonal tree generators and restore the original foliage variety.
-            BiomeCatalogEntry.bop(235, "RWG3 Seasonal Forest", bop.resolve("seasonalForest"))
-                .terrain(highland, BOP)
-                .points(TEMPERATE_WOODS)
-                .at(107, CORE, COLD, TEMPERATE)
-                .build(),
-            BiomeCatalogEntry.bop(236, "RWG3 Shield", bop.resolve("shield"))
+            BiomeCatalogEntry.builder(235, "Seasonal Forest", BOPBiome.SEASONAL_FOREST)
+                .terrain(Preset.HIGHLAND, BOP)
+                .decorate(builder -> builder.points(TEMPERATE_WOODS))
+                .atWithDecorationSalt(107, CORE, COLD, TEMPERATE)
+                .build(support),
+            BiomeCatalogEntry.builder(236, "Shield", BOPBiome.SHIELD)
                 .terrain(grassland(90, 180, 13, 100, 38, 260, true), BOP_ROCKY)
-                .bopTrees(7, 0)
-                .at(108, CORE, COLD, TEMPERATE)
-                .build(),
+                .decorate(builder -> builder.bopTrees(7, 0))
+                .atWithDecorationSalt(108, CORE, COLD, TEMPERATE)
+                .build(support),
             // TODO: Run BOP's temperate rainforest tree generators and restore their wetland checks.
-            BiomeCatalogEntry.bop(240, "RWG3 Temperate Rainforest", bop.resolve("temperateRainforest"))
-                .terrain(mountainRiver, BOP_ROCKY)
-                .points(TEMPERATE_WOODS)
-                .at(112, HOT_BORDER, COLD, TEMPERATE)
-                .build(),
+            BiomeCatalogEntry.builder(240, "Temperate Rainforest", BOPBiome.TEMPERATE_RAINFOREST)
+                .terrain(Preset.MOUNTAIN, BOP_ROCKY)
+                .decorate(builder -> builder.points(TEMPERATE_WOODS))
+                .atWithDecorationSalt(112, HOT_BORDER, COLD, TEMPERATE)
+                .build(support),
             // TODO: Restore BOP's swamp-tree and taiga generator mix in Wetland.
-            BiomeCatalogEntry.bop(251, "RWG3 Wetland", bop.resolve("wetland"))
-                .terrain(BiomeTerrain::marsh, BOP)
-                .points(WETLAND)
-                .at(123, CORE, COLD, TEMPERATE)
-                .build(),
+            BiomeCatalogEntry.builder(251, "Wetland", BOPBiome.WETLAND)
+                .terrain(Preset.MARSH, BOP)
+                .decorate(builder -> builder.points(WETLAND))
+                .atWithDecorationSalt(123, CORE, COLD, TEMPERATE)
+                .build(support),
             // TODO: Run BOP's woodland broadleaf and large-tree generators with their original mix.
-            BiomeCatalogEntry.bop(252, "RWG3 Woodland", bop.resolve("woodland"))
-                .terrain(highland, BOP)
-                .points(TEMPERATE_WOODS)
-                .at(124, CORE, COLD, TEMPERATE)
-                .build());
+            BiomeCatalogEntry.builder(252, "Woodland", BOPBiome.WOODLAND)
+                .terrain(Preset.HIGHLAND, BOP)
+                .decorate(builder -> builder.points(TEMPERATE_WOODS))
+                .atWithDecorationSalt(124, CORE, COLD, TEMPERATE)
+                .build(support));
     }
 
-    private static List<BiomeCatalogEntry> wetEntries(BopBiomeSource bop) {
-        BiomeTerrain.Relief canyon = canyon(35);
-        BiomeTerrain.Relief marsh = BiomeTerrain::marsh;
-        BiomeTerrain.Relief swampRiver = BiomeTerrain::swampRiver;
-        BiomeTerrain.Relief swampMountain = BiomeTerrain.swampMountain(135, 300);
-        BiomeTerrain.Relief islandHills = BiomeTerrain.highland(6, 120, 200, 1);
-        BiomeTerrain.Relief island = (noise, x, z, border) -> Math.max(0, islandHills.relief(noise, x, z, border));
+    private static List<BiomeCatalogEntry> wetEntries(BopBiomeSource support) {
+        BiomeTerrain.NamedRelief canyon = canyon(35);
+        BiomeTerrain.NamedRelief swampMountain = BiomeTerrain.swampMountain(135, 300);
         return Arrays.asList(
             // TODO: Port the island variant's BOP Marsh and Fungi Forest decorator mix.
-            BiomeCatalogEntry.builder(433, "RWG3 Jungle Mesa (Jungle)", BiomeGenBase.jungle)
-                .family(BiomeFamilies.JUNGLE)
+            BiomeCatalogEntry.builder(433, "Jungle Mesa (Jungle)", VanillaBiome.JUNGLE)
+                .family(BiomeFamily.JUNGLE)
                 .terrain(canyon, ROCKY)
-                .points(JUNGLE_GROVE)
-                .at(49, LARGE_ISLAND, JUNGLE)
-                .at(50, CORE, JUNGLE)
-                .build(),
-            BiomeCatalogEntry.builder(435, "RWG3 High Rainforest (Jungle)", BiomeGenBase.jungle)
-                .terrain(BiomeTerrain::highland, ROCKY)
-                .structures(JungleRecipes.spacedCanopyTrees())
-                .at(51, CORE, JUNGLE)
-                .build(),
-            BiomeCatalogEntry.builder(436, "RWG3 Jungle Hills (Jungle)", BiomeGenBase.jungle)
-                .family(BiomeFamilies.JUNGLE)
+                .decorate(builder -> builder.points(JUNGLE_GROVE))
+                .atWithDecorationSalt(49, LARGE_ISLAND, JUNGLE)
+                .atWithDecorationSalt(50, CORE, JUNGLE)
+                .build(support),
+            BiomeCatalogEntry.builder(435, "High Rainforest (Jungle)", VanillaBiome.JUNGLE)
+                .terrain(Preset.HIGHLAND, ROCKY)
+                .decorate(builder -> builder.structures(JungleRecipes.spacedCanopyTrees()))
+                .atWithDecorationSalt(51, CORE, JUNGLE)
+                .build(support),
+            BiomeCatalogEntry.builder(436, "Jungle Hills (Jungle)", VanillaBiome.JUNGLE)
+                .family(BiomeFamily.JUNGLE)
                 .terrain(hills(230, 120, 50), ROCKY)
-                .structures(JungleRecipes.shrubsAndJungleTrees())
-                .at(52, CORE, JUNGLE)
-                .build(),
-            BiomeCatalogEntry.builder(437, "RWG3 Jungle Canyon (Jungle)", BiomeGenBase.jungle)
-                .family(BiomeFamilies.JUNGLE)
+                .decorate(builder -> builder.structures(JungleRecipes.shrubsAndJungleTrees()))
+                .atWithDecorationSalt(52, CORE, JUNGLE)
+                .build(support),
+            BiomeCatalogEntry.builder(437, "Jungle Canyon (Jungle)", VanillaBiome.JUNGLE)
+                .family(BiomeFamily.JUNGLE)
                 .terrain(canyon, GRASS_CANYON)
-                .structures(
-                    surface(1, 70, new BlobFeature(Blocks.mossy_cobblestone)),
-                    surface(5, Integer.MAX_VALUE, TreeFeatures.SMALL_JUNGLE_TREE))
-                .at(53, CORE, JUNGLE)
-                .build(),
-            BiomeCatalogEntry.builder(438, "RWG3 Redwood Jungle (Jungle)", BiomeGenBase.jungle)
-                .family(BiomeFamilies.JUNGLE)
+                .decorate(
+                    builder -> builder.structures(
+                        surface(1, 70, new BlobFeature(Blocks.mossy_cobblestone)),
+                        surface(5, Integer.MAX_VALUE, TreeFeatures.SMALL_JUNGLE_TREE)))
+                .atWithDecorationSalt(53, CORE, JUNGLE)
+                .build(support),
+            BiomeCatalogEntry.builder(438, "Redwood Jungle (Jungle)", VanillaBiome.JUNGLE)
+                .family(BiomeFamily.JUNGLE)
                 .terrain(hills(230, 100, 0), ROCKY)
-                .structures(JungleRecipes.branchingTreeGroves())
-                .at(54, CORE, JUNGLE)
-                .build(),
-            BiomeCatalogEntry.builder(439, "RWG3 MushroomIsland (Jungle)", BiomeGenBase.mushroomIsland)
-                .terrain(island, GRASS)
-                .structures(surface(1, Integer.MAX_VALUE, vanilla(WorldGenBigMushroom::new)))
-                .at(55, SMALL_ISLAND, JUNGLE)
-                .build(),
-            BiomeCatalogEntry.bop(443, "RWG3 Bamboo Forest (Jungle)", bop.resolve("bambooForest"))
+                .decorate(builder -> builder.structures(JungleRecipes.branchingTreeGroves()))
+                .atWithDecorationSalt(54, CORE, JUNGLE)
+                .build(support),
+            BiomeCatalogEntry.builder(439, "MushroomIsland (Jungle)", VanillaBiome.MUSHROOM_ISLAND)
+                .terrain(Preset.HIGHLAND_ISLAND, GRASS)
+                .decorate(
+                    builder -> builder.structures(surface(1, Integer.MAX_VALUE, vanilla(WorldGenBigMushroom::new))))
+                .atWithDecorationSalt(55, SMALL_ISLAND, JUNGLE)
+                .build(support),
+            BiomeCatalogEntry.builder(443, "Bamboo Forest (Jungle)", BOPBiome.BAMBOO_FOREST)
                 .terrain(swampMountain, BOP_ROCKY)
-                .bopTrees(30, 0)
-                .at(59, CORE, JUNGLE)
-                .build(),
+                .decorate(builder -> builder.bopTrees(30, 0))
+                .atWithDecorationSalt(59, CORE, JUNGLE)
+                .build(support),
             // TODO: Give Bayou its littoral placement.
             // TODO: Run BOP's three Bayou tree generators and match their selection and density.
-            BiomeCatalogEntry.bop(444, "RWG3 Bayou (Jungle)", bop.resolve("bayou"))
-                .terrain(swampRiver, BOP)
-                .points(WETLAND)
-                .at(60, CORE, JUNGLE)
-                .build(),
+            BiomeCatalogEntry.builder(444, "Bayou (Jungle)", BOPBiome.BAYOU)
+                .terrain(Preset.SWAMP_RIVER, BOP)
+                .decorate(builder -> builder.points(WETLAND))
+                .atWithDecorationSalt(60, CORE, JUNGLE)
+                .build(support),
             // TODO: Give Dead Swamp its littoral placement.
-            BiomeCatalogEntry.bop(457, "RWG3 Dead Swamp (Jungle)", bop.resolve("deadSwamp"))
-                .terrain(marsh, BOP)
-                .bopTrees(1, 0)
-                .at(73, CORE, JUNGLE)
-                .build(),
-            BiomeCatalogEntry.bop(459, "RWG3 Eucalyptus Forest (Jungle)", bop.resolve("eucalyptusForest"))
-                .family(BiomeFamilies.JUNGLE)
+            BiomeCatalogEntry.builder(457, "Dead Swamp (Jungle)", BOPBiome.DEAD_SWAMP)
+                .terrain(Preset.MARSH, BOP)
+                .decorate(builder -> builder.bopTrees(1, 0))
+                .atWithDecorationSalt(73, CORE, JUNGLE)
+                .build(support),
+            BiomeCatalogEntry.builder(459, "Eucalyptus Forest (Jungle)", BOPBiome.EUCALYPTUS_FOREST)
+                .family(BiomeFamily.JUNGLE)
                 .terrain(swampMountain, BOP_ROCKY)
-                .bopTrees(5, 0)
-                .at(75, CORE, JUNGLE)
-                .build(),
+                .decorate(builder -> builder.bopTrees(5, 0))
+                .atWithDecorationSalt(75, CORE, JUNGLE)
+                .build(support),
             // TODO: Run WorldGenBOPJungle and BOP shrubs and verify the Fungi Forest mushroom mix.
-            BiomeCatalogEntry.bop(463, "RWG3 Fungi Forest (Jungle)", bop.resolve("fungiForest"))
+            BiomeCatalogEntry.builder(463, "Fungi Forest (Jungle)", BOPBiome.FUNGI_FOREST)
                 .terrain(swampMountain, BOP_ROCKY)
-                .points(FUNGI)
-                .at(79, CORE, JUNGLE)
-                .build(),
+                .decorate(builder -> builder.points(FUNGI))
+                .atWithDecorationSalt(79, CORE, JUNGLE)
+                .build(support),
             // TODO: Port BOP's giant flower and shrub generators for the mainland Garden.
-            BiomeCatalogEntry.bop(464, "RWG3 Garden (Jungle)", bop.resolve("garden"))
-                .terrain(BiomeTerrain::mountain, BOP)
-                .points(TEMPERATE_WOODS)
-                .at(80, CORE, JUNGLE)
-                .build(),
+            BiomeCatalogEntry.builder(464, "Garden (Jungle)", BOPBiome.GARDEN)
+                .terrain(Preset.MOUNTAIN, BOP)
+                .decorate(builder -> builder.points(TEMPERATE_WOODS))
+                .atWithDecorationSalt(80, CORE, JUNGLE)
+                .build(support),
             // TODO: Give Lush Swamp its littoral placement.
             // TODO: Run WorldGenBOPSwampTree and restore BOP's wet-ground placement.
-            BiomeCatalogEntry.bop(476, "RWG3 Lush Swamp (Jungle)", bop.resolve("lushSwamp"))
-                .terrain(swampRiver, BOP)
-                .points(WETLAND)
-                .at(92, CORE, JUNGLE)
-                .build(),
+            BiomeCatalogEntry.builder(476, "Lush Swamp (Jungle)", BOPBiome.LUSH_SWAMP)
+                .terrain(Preset.SWAMP_RIVER, BOP)
+                .decorate(builder -> builder.points(WETLAND))
+                .atWithDecorationSalt(92, CORE, JUNGLE)
+                .build(support),
             // TODO: Give Mangrove its littoral placement.
             // TODO: Match BOP's mangrove and shrub selection and restore its water reeds in surface detail.
-            BiomeCatalogEntry.bop(477, "RWG3 Mangrove (Jungle)", bop.resolve("mangrove"))
-                .terrain(swampRiver, BOP)
-                .points(MANGROVE)
-                .detachedTree(BopDecorators.mangrove())
-                .at(93, CORE, JUNGLE)
-                .build(),
+            BiomeCatalogEntry.builder(477, "Mangrove (Jungle)", BOPBiome.MANGROVE)
+                .terrain(Preset.SWAMP_RIVER, BOP)
+                .decorate(builder -> builder.points(MANGROVE))
+                .decorate(builder -> builder.detachedTree(BopDecorators.mangrove()))
+                .atWithDecorationSalt(93, CORE, JUNGLE)
+                .build(support),
             // TODO: Give Quagmire its small wetland placement.
             // TODO: Run BOP's dead-tree generator and restore Quagmire's wetland decorator mix.
-            BiomeCatalogEntry.bop(486, "RWG3 Quagmire (Jungle)", bop.resolve("quagmire"))
-                .terrain(marsh, BOP)
-                .points(WETLAND)
-                .at(102, CORE, JUNGLE)
-                .build(),
+            BiomeCatalogEntry.builder(486, "Quagmire (Jungle)", BOPBiome.QUAGMIRE)
+                .terrain(Preset.MARSH, BOP)
+                .decorate(builder -> builder.points(WETLAND))
+                .atWithDecorationSalt(102, CORE, JUNGLE)
+                .build(support),
             // TODO: Run BOP's mixed rainforest tree generator and restore its canopy selection.
-            BiomeCatalogEntry.bop(487, "RWG3 Rainforest (Jungle)", bop.resolve("rainforest"))
+            BiomeCatalogEntry.builder(487, "Rainforest (Jungle)", BOPBiome.RAINFOREST)
                 .terrain(BiomeTerrain.swampMountain(120, 300), BOP_ROCKY)
-                .points(JUNGLE_GROVE)
-                .at(103, COLD_BORDER, JUNGLE)
-                .build(),
+                .decorate(builder -> builder.points(JUNGLE_GROVE))
+                .atWithDecorationSalt(103, COLD_BORDER, JUNGLE)
+                .build(support),
             // TODO: Finish Sacred Springs' forced fluid points and compare attempt placement with BOP.
-            BiomeCatalogEntry.bop(490, "RWG3 Sacred Springs (Jungle)", bop.resolve("sacredSprings"))
+            BiomeCatalogEntry.builder(490, "Sacred Springs (Jungle)", BOPBiome.SACRED_SPRINGS)
                 .terrain(BiomeTerrain.highland(0, 120, 200, 1), BOP_ROCKY)
-                .structures(BopDecorators.sacredShrubs())
-                .structures(BopDecorators.sacredOaks())
-                .surfaceDetail(BopDecorators.sacredFlora())
-                .at(106, CORE, JUNGLE)
-                .build(),
+                .decorate(builder -> builder.structures(BopDecorators.sacredShrubs()))
+                .decorate(builder -> builder.structures(BopDecorators.sacredOaks()))
+                .decorate(builder -> builder.surfaceDetail(BopDecorators.sacredFlora()))
+                .atWithDecorationSalt(106, CORE, JUNGLE)
+                .build(support),
             // TODO: Give Sludgepit its littoral placement.
             // TODO: Run BOP's two bog-tree generators and restore the Sludgepit mix.
-            BiomeCatalogEntry.bop(494, "RWG3 Sludgepit (Jungle)", bop.resolve("sludgepit"))
-                .terrain(marsh, BOP)
-                .points(DEAD_WOODS)
-                .at(110, CORE, JUNGLE)
-                .build(),
+            BiomeCatalogEntry.builder(494, "Sludgepit (Jungle)", BOPBiome.SLUDGEPIT)
+                .terrain(Preset.MARSH, BOP)
+                .decorate(builder -> builder.points(DEAD_WOODS))
+                .atWithDecorationSalt(110, CORE, JUNGLE)
+                .build(support),
             // TODO: Run BOP's tropical rainforest tree generators with their original shape mix.
-            BiomeCatalogEntry.bop(498, "RWG3 Tropical Rainforest (Jungle)", bop.resolve("tropicalRainforest"))
-                .terrain(BiomeTerrain::highland, BOP_ROCKY)
-                .points(JUNGLE_GROVE)
-                .at(114, COLD_BORDER, JUNGLE)
-                .build());
+            BiomeCatalogEntry.builder(498, "Tropical Rainforest (Jungle)", BOPBiome.TROPICAL_RAINFOREST)
+                .terrain(Preset.HIGHLAND, BOP_ROCKY)
+                .decorate(builder -> builder.points(JUNGLE_GROVE))
+                .atWithDecorationSalt(114, COLD_BORDER, JUNGLE)
+                .build(support));
     }
 
 }

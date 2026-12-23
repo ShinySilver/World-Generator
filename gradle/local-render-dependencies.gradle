@@ -61,7 +61,10 @@ def applyDependencyPatches = { buildTask, File checkout, List<File> patches ->
 
 def buildCC = nestedBuild('buildLocalCubicChunks', cc, ['syncRwgDevJar'])
 buildCC.configure { onlyIf { !ccOverride.isPresent() } }
-applyDependencyPatches(buildCC, cc, [file('gradle/patches/cubic-chunks-block-lod.patch')])
+applyDependencyPatches(buildCC, cc, [
+    file('gradle/patches/cubic-chunks-block-lod.patch'),
+    file('gradle/patches/cubic-chunks-loaded-only-capture.patch')
+])
 
 def buildCeleritas = nestedBuild('buildLocalCeleritas', celeritas, [':common:jar', '-Pceleritas_target_versions=1.7.10'])
 def stageCeleritas = tasks.register('stageLocalCeleritas', Sync) {

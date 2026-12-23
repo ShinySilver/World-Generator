@@ -1,15 +1,16 @@
 package com.irythill.rwg3.world.terrain;
 
 import static com.irythill.rwg3.utils.PeriodicNoise.fade;
-import static com.irythill.rwg3.world.biome.BiomeCatalog.Placement.*;
 
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.IdentityHashMap;
+import java.util.List;
 import java.util.function.Predicate;
 
+import net.minecraft.block.Block;
 import net.minecraft.init.Blocks;
 import net.minecraft.world.biome.BiomeGenBase;
 
@@ -18,22 +19,24 @@ import com.google.common.cache.Cache;
 import com.google.common.cache.CacheBuilder;
 import com.irythill.rwg3.utils.PeriodicNoise;
 import com.irythill.rwg3.world.biome.BiomeCatalog;
-import com.irythill.rwg3.world.biome.BiomeCatalog.Climate;
-import com.irythill.rwg3.world.biome.BiomeCatalog.Placement;
 import com.irythill.rwg3.world.biome.BiomeCatalog.Variant;
 import com.irythill.rwg3.world.biome.BiomeDemoLayout;
-import com.irythill.rwg3.world.hexgrid.BiomeFamily;
+import com.irythill.rwg3.world.biome.BiomeDemoLayout.Mode;
+import com.irythill.rwg3.world.biome.BiomeFamily;
 import com.irythill.rwg3.world.hexgrid.HeightField;
-import com.irythill.rwg3.world.hexgrid.Hex;
-import com.irythill.rwg3.world.hexgrid.World;
+import com.irythill.rwg3.world.hexgrid.HexBiomePlacement;
+import com.irythill.rwg3.world.hexgrid.HexBiomePlacement.Boundary;
+import com.irythill.rwg3.world.hexgrid.HexBiomePlacement.Contribution;
+import com.irythill.rwg3.world.hexgrid.steps.TerrainRegionsStep.TerrainRegionKind;
 import com.irythill.rwg3.world.terrain.GroundSurface.Material;
+
+import biomesoplenty.api.content.BOPCBlocks;
+import cpw.mods.fml.common.Loader;
 
 public final class SurfaceSampler {
 
     private static final int SEA = TerrainSurface.SEA;
-    private static final int NODES = (int) Math.round(World.BLOCK_WIDTH / 64);
-    private static final int REGIONS = (int) Math.round(World.BLOCK_WIDTH / 384);
-    private static final int SMALL_REGIONS = (int) Math.round(World.BLOCK_WIDTH / 128);
+    private static final int CLIFF_SURFACE_DEPTH = 32;
     private static final Variant FALLBACK = new Variant(
         0,
         BiomeGenBase.plains,
@@ -52,6 +55,13 @@ public final class SurfaceSampler {
     private static final Material PODZOL = new Material(Blocks.dirt, 2);
     private static final Material STONE = new Material(Blocks.stone, 0);
 
+    private static final Material SILTSTONE = Loader.isModLoaded("BiomesOPlenty") && BOPCBlocks.rocks != null
+        ? new Material(BOPCBlocks.rocks, 2)
+        : STONE;
+    private static final Material HARDENED_SAND = Loader.isModLoaded("BiomesOPlenty") && BOPCBlocks.hardSand != null
+        ? new Material(BOPCBlocks.hardSand, 0)
+        : SILTSTONE;
+
     private static final GroundSurface DEMO_RING = GroundSurface.sample(BiomeDemoLayout.ELEVATION);
 
     private final HeightField base;
@@ -59,8 +69,9 @@ public final class SurfaceSampler {
     private final long seed;
     private final BiomeCatalog catalog;
     private final PeriodicNoise noise;
-    private final Cache<Integer, Variant> nodes = CacheBuilder.newBuilder()
-        .maximumSize(32_768)
+    private final HexBiomePlacement placement;
+    private final Cache<Long, List<Variant>> chunkVariants = CacheBuilder.newBuilder()
+        .maximumSize(4096)
         .build();
 
     public SurfaceSampler(HeightField base) {
@@ -69,14 +80,33 @@ public final class SurfaceSampler {
         seed = base.seed();
         catalog = BiomeCatalog.active();
         noise = new PeriodicNoise(seed);
+        placement = base.placeBiomes(catalog);
     }
 
-    public SurfaceSampler(long seed) {
+    public SurfaceSampler(long seed, Mode mode) {
         this.seed = seed;
         base = null;
         catalog = BiomeCatalog.active();
-        demo = new BiomeDemoLayout(catalog.demoVariants());
+        demo = new BiomeDemoLayout(catalog, mode);
+        placement = null;
         noise = new PeriodicNoise(seed);
+    }
+
+    public static boolean isSiltstone(Block block) {
+        return SILTSTONE != STONE && block == SILTSTONE.block;
+    }
+
+    public static Material boulderMaterial(Variant variant, Material fallback) {
+        if (variant != null) {
+            var surface = variant.surface();
+            if (SILTSTONE != STONE
+                && (surface == BiomeCatalog.Surface.MESA || surface == BiomeCatalog.Surface.ROCKY_SAND
+                    || surface == BiomeCatalog.Surface.OASIS))
+                return SILTSTONE;
+            if (variant.family() == BiomeFamily.RED_DESERT || variant.family() == BiomeFamily.RED_DESERT_MESA)
+                return RED_CLAY;
+        }
+        return SILTSTONE != STONE && fallback.block == Blocks.cobblestone ? SILTSTONE : fallback;
     }
 
     public long seed() {
@@ -85,6 +115,10 @@ public final class SurfaceSampler {
 
     public boolean isDemo() {
         return demo != null;
+    }
+
+    public int demoTileCenter() {
+        return demo.tileBlocks() / 2;
     }
 
     public boolean hasTerrain(int chunkX, int chunkZ) {
@@ -97,8 +131,7 @@ public final class SurfaceSampler {
             return variant == null ? BiomeGenBase.plains : variant.biome();
         }
         if (base.sample(x, z) < SEA) return BiomeGenBase.plains;
-        return blend(x, z).dominant()
-            .biome();
+        return blend(x, z).dominant().biome();
     }
 
     public GroundSurface sample(int x, int z) {
@@ -108,16 +141,30 @@ public final class SurfaceSampler {
         double height;
         Variant variant;
         Variant surfaceVariant;
+        Material marker = null;
         if (demo != null) {
             variant = demo.variantAt(x >> 4, z >> 4);
-            if (variant == null) return hasTerrain(x >> 4, z >> 4) ? DEMO_RING : GroundSurface.VOID;
+            if (variant == null && !hasTerrain(x >> 4, z >> 4)) return GroundSurface.VOID;
+            marker = DemoConcrete.material(demo.markerAt(x, z));
+            if (variant == null) {
+                return marker == null ? DEMO_RING : new GroundSurface(BiomeDemoLayout.ELEVATION, marker, DIRT, null);
+            }
             baseHeight = BiomeDemoLayout.ELEVATION;
             noiseX = HeightField.periodicCoordinate(x);
             noiseZ = HeightField.periodicCoordinate(z);
             var transition = demo.transitionAt(x, z, variant);
-            height = clampHeight(baseHeight + transition.relief(noise, noiseX, noiseZ));
+            height = clampHeight(baseHeight + transition.relief(noise, noiseX, noiseZ), TerrainSurface.MIN_Y);
             double choice = PeriodicNoise.unit(PeriodicNoise.hash(seed ^ 0x18202B7EE3D17AD1L, x, z));
             surfaceVariant = transition.surfaceVariant(choice, variant);
+            Variant oasis = nearbyDuneOasis(
+                variant,
+                x,
+                z,
+                transition.nw(),
+                transition.ne(),
+                transition.sw(),
+                transition.se());
+            if (oasis != null) surfaceVariant = oasis;
         } else {
             baseHeight = base.sample(x, z);
             if (baseHeight < SEA) return GroundSurface.sample(baseHeight);
@@ -127,41 +174,75 @@ public final class SurfaceSampler {
             if (variant == FALLBACK) return GroundSurface.sample(height);
             noiseX = blend.x;
             noiseZ = blend.z;
-            surfaceVariant = variant;
+            surfaceVariant = blend
+                .surfaceVariant(PeriodicNoise.unit(PeriodicNoise.hash(seed ^ 0x18202B7EE3D17AD1L, x, z)));
+            if (isDune(variant)) {
+                for (Contribution contribution : blend.boundary()
+                    .contributors()) {
+                    Variant neighbor = contribution.variant();
+                    if (isDuneOasis(neighbor) && neighbor.family() == variant.family()) {
+                        surfaceVariant = neighbor;
+                        break;
+                    }
+                }
+            }
         }
 
+        int surfaceDepth = 0;
         Material top = surfaceVariant.top();
         Material filler = surfaceVariant.filler();
         double slope = surfaceVariant.usesSlope() ? Math.hypot(
             heightAt((double) x + 1, z) - heightAt((double) x - 1, z),
             heightAt(x, (double) z + 1) - heightAt(x, (double) z - 1)) * .5 : 0;
         switch (surfaceVariant.surface()) {
-            case DUNE_FOREST:
-                // RWG2 SurfaceDuneValley exposes sand at higher elevations and in smaller patches.
-                double duneHeight = Math.max(1, (noise.gradient(noiseX, noiseZ, 220) + 0.25) * 65);
-                double sandLine = 90 + noise.gradient(noiseX, noiseZ, 24) * 10 - duneHeight;
-                // Measure the dunes above RWG3’s base terrain so high plateaus can still support forest.
-                double duneElevation = SEA + height - baseHeight;
-                if (Math.floor(duneElevation) > sandLine || noise.gradient(noiseX, noiseZ, 12) < -0.28)
-                    top = filler = SAND;
+            case DUNE_OASIS:
+            case RED_DUNE_OASIS:
+                // Use the oasis relief so sand follows the crests.
+                double distance = borderDistance(x, z, surfaceVariant);
+                double width = demo == null ? HexBiomePlacement.TRANSITION_WIDTH : BiomeDemoLayout.TRANSITION_RADIUS;
+                double sandLine = -2 + 12 * fade(Math.max(0, Math.min(1, (distance + width) / (2 * width))));
+                if (surfaceVariant.terrain()
+                    .relief(noise, noiseX, noiseZ, 1) > sandLine)
+                    top = filler = surfaceVariant.surface() == BiomeCatalog.Surface.RED_DUNE_OASIS ? RED_SAND : SAND;
+                break;
+            case ROCKY_SAND:
+                if (slope > 1.3) {
+                    top = filler = slope > 2.7 ? HARDENED_SAND : SILTSTONE;
+                    surfaceDepth = CLIFF_SURFACE_DEPTH;
+                }
+                break;
+            case ROCKY_RED_SAND:
+                if (slope > 1.3) {
+                    top = filler = RED_CLAY;
+                    surfaceDepth = CLIFF_SURFACE_DEPTH;
+                }
                 break;
             case OASIS:
             case RED_OASIS:
                 boolean red = surfaceVariant.surface() == BiomeCatalog.Surface.RED_OASIS;
-                if (slope > 1.3) top = filler = red ? RED_CLAY : STONE;
-                else if (noise.gradient(noiseX, noiseZ, 12) > -0.3 + (Math.floor(height) - 61) / 15) {
+                if (slope > 1.3) {
+                    top = filler = red ? RED_CLAY : SILTSTONE;
+                    surfaceDepth = CLIFF_SURFACE_DEPTH;
+                } else if (noise.gradient(noiseX, noiseZ, 12) > -0.3 + (Math.floor(height) - 61) / 15) {
                     top = GRASS;
                     filler = DIRT;
                 } else top = filler = red ? RED_SAND : SAND;
                 break;
+            case LUSH_RED_MESA_CANYON:
             case MESA:
+                surfaceDepth = CLIFF_SURFACE_DEPTH;
                 if (slope >= .7) {
                     int band = Math.floorMod((int) Math.floor(height), 12);
                     top = filler = band < 3 ? ORANGE_CLAY : CLAY;
-                } else {
-                    top = RED_SAND;
-                    filler = ORANGE_CLAY;
-                }
+                } else if (surfaceVariant.surface() == BiomeCatalog.Surface.LUSH_RED_MESA_CANYON && height >= SEA - 1
+                    && height <= SEA + 6
+                    && (nearShore(x, z) || noise.gradient(noiseX, noiseZ, 22) > (height - SEA) * 0.10 - 0.25)) {
+                        top = GRASS;
+                        filler = DIRT;
+                    } else {
+                        top = RED_SAND;
+                        filler = ORANGE_CLAY;
+                    }
                 break;
             case GRASS_CANYON:
                 if (slope >= .85) top = filler = WHITE_CLAY;
@@ -184,14 +265,41 @@ public final class SurfaceSampler {
                 break;
             default:
         }
-        return new GroundSurface(height, top, filler, variant);
+        return new GroundSurface(height, marker == null ? top : marker, filler, variant, surfaceDepth);
+    }
+
+    private Variant nearbyDuneOasis(Variant owner, int x, int z, Variant... neighbors) {
+        if (!isDune(owner)) return null;
+        for (Variant neighbor : neighbors) {
+            if (isDuneOasis(neighbor) && neighbor.family() == owner.family()
+                && borderDistance(x, z, neighbor) > -BiomeDemoLayout.TRANSITION_RADIUS) return neighbor;
+        }
+        return null;
+    }
+
+    private static boolean isDune(Variant variant) {
+        return isDuneOasis(variant) || variant.family() != null && variant.terrainCategory() == TerrainRegionKind.HILL
+            && (variant.surface() == BiomeCatalog.Surface.SAND || variant.surface() == BiomeCatalog.Surface.RED_SAND);
+    }
+
+    private static boolean isDuneOasis(Variant variant) {
+        return variant != null && (variant.surface() == BiomeCatalog.Surface.DUNE_OASIS
+            || variant.surface() == BiomeCatalog.Surface.RED_DUNE_OASIS);
+    }
+
+    private boolean nearShore(int x, int z) {
+        return wetColumn(x - 2, z) || wetColumn(x + 2, z) || wetColumn(x, z - 2) || wetColumn(x, z + 2);
+    }
+
+    private boolean wetColumn(int x, int z) {
+        return hasTerrain(x >> 4, z >> 4) && heightAt(x, z) < SEA - 1;
     }
 
     private double demoHeight(double x, double z, Variant variant) {
         if (variant == null) return BiomeDemoLayout.ELEVATION;
         double relief = demo.transitionAt(x, z, variant)
             .relief(noise, HeightField.periodicCoordinate(x), HeightField.periodicCoordinate(z));
-        return clampHeight(BiomeDemoLayout.ELEVATION + relief);
+        return clampHeight(BiomeDemoLayout.ELEVATION + relief, TerrainSurface.MIN_Y);
     }
 
     private double heightAt(double x, double z) {
@@ -202,11 +310,11 @@ public final class SurfaceSampler {
 
     private double finalHeight(double baseHeight, Blend blend) {
         double fadeAtShore = fade(Math.min(1, (baseHeight - SEA) / 8));
-        return clampHeight(baseHeight + fadeAtShore * blend.relief(noise));
+        return clampHeight(baseHeight + fadeAtShore * blend.relief(noise), TerrainSurface.MIN_Y);
     }
 
-    private static double clampHeight(double height) {
-        return Math.max(SEA, Math.min(Math.nextDown((double) TerrainSurface.MAX_Y), height));
+    private static double clampHeight(double height, int minY) {
+        return Math.max(minY, Math.min(Math.nextDown((double) TerrainSurface.MAX_Y), height));
     }
 
     public int structureReach() {
@@ -228,15 +336,9 @@ public final class SurfaceSampler {
             }
             return null;
         }
-        double x = HeightField.periodicCoordinate(((double) chunkX - reach) * 16);
-        double z = HeightField.periodicCoordinate(((double) chunkZ - reach) * 16);
-        double scale = NODES / World.BLOCK_WIDTH;
-        int span = reach * 32 + 15;
-        for (int iz = (int) (z * scale); iz <= (int) ((z + span) * scale) + 1; iz++) {
-            for (int ix = (int) (x * scale); ix <= (int) ((x + span) * scale) + 1; ix++) {
-                Variant variant = node(ix, iz);
-                if (variant == FALLBACK) continue;
-                if (filter.test(variant)) return variant;
+        for (int z = chunkZ - reach; z <= chunkZ + reach; z++) {
+            for (int x = chunkX - reach; x <= chunkX + reach; x++) {
+                for (Variant variant : decorationVariants(x, z, filter)) return variant;
             }
         }
         return null;
@@ -248,144 +350,91 @@ public final class SurfaceSampler {
             return variant == null || !filter.test(variant) ? Collections.emptyList()
                 : Collections.singletonList(variant);
         }
-        double x = HeightField.periodicCoordinate(chunkX * 16.0);
-        double z = HeightField.periodicCoordinate(chunkZ * 16.0);
-        double scale = NODES / World.BLOCK_WIDTH;
+        long key = ((long) chunkX << 32) | (chunkZ & 0xffffffffL);
+        List<Variant> variants = chunkVariants.getIfPresent(key);
+        if (variants == null) {
+            variants = sampleChunkVariants(chunkX, chunkZ);
+            chunkVariants.put(key, variants);
+        }
+        var matched = new ArrayList<Variant>();
+        for (Variant variant : variants) if (filter.test(variant)) matched.add(variant);
+        return matched;
+    }
+
+    private List<Variant> sampleChunkVariants(int chunkX, int chunkZ) {
         var seen = Collections.newSetFromMap(new IdentityHashMap<Variant, Boolean>());
         var variants = new ArrayList<Variant>();
-        for (int iz = (int) (z * scale); iz <= (int) ((z + 15) * scale) + 1; iz++) {
-            for (int ix = (int) (x * scale); ix <= (int) ((x + 15) * scale) + 1; ix++) {
-                Variant variant = node(ix, iz);
-                if (variant != FALLBACK && filter.test(variant) && seen.add(variant)) variants.add(variant);
+        for (int dz = 0; dz <= 16; dz += 8) {
+            for (int dx = 0; dx <= 16; dx += 8) {
+                for (Contribution contribution : placement.boundary(chunkX * 16.0 + dx, chunkZ * 16.0 + dz)
+                    .contributors()) {
+                    Variant variant = contribution.variant();
+                    if (variant != null && seen.add(variant)) variants.add(variant);
+                }
             }
         }
         variants.sort(Comparator.comparingInt(Variant::decorationSalt));
-        return variants;
+        return Collections.unmodifiableList(variants);
+    }
+
+    public Boundary boundaryAt(int x, int z) {
+        return demo == null ? placement.boundary(x, z) : demo.boundary(x, z);
+    }
+
+    public double borderDistance(int x, int z, Variant variant) {
+        return demo == null ? placement.boundary(x, z)
+            .distance(variant) : demo.borderDistance(x, z, variant);
     }
 
     private Blend blend(double blockX, double blockZ) {
-        double x = HeightField.periodicCoordinate(blockX);
-        double z = HeightField.periodicCoordinate(blockZ);
-        double nodeX = x * NODES / World.BLOCK_WIDTH;
-        double nodeZ = z * NODES / World.BLOCK_WIDTH;
-        int ix = (int) nodeX;
-        int iz = (int) nodeZ;
-        double u = fade(nodeX - ix);
-        double v = fade(nodeZ - iz);
         return new Blend(
-            x,
-            z,
-            node(ix, iz),
-            node(ix + 1, iz),
-            node(ix, iz + 1),
-            node(ix + 1, iz + 1),
-            (1 - u) * (1 - v),
-            u * (1 - v),
-            (1 - u) * v,
-            u * v);
-    }
-
-    private Variant node(int ix, int iz) {
-        if (ix >= NODES) ix -= NODES;
-        if (iz >= NODES) iz -= NODES;
-        int key = iz * NODES + ix;
-        Variant variant = nodes.getIfPresent(key);
-        if (variant != null) return variant;
-
-        double x = ix * World.BLOCK_WIDTH / NODES;
-        double z = iz * World.BLOCK_WIDTH / NODES;
-        Hex hex = base.biomeContext(x - World.BLOCK_WIDTH / 2, z - World.BLOCK_WIDTH / 2);
-        Climate climate = climate(hex.dominantBiomeFamily);
-        variant = climate == null ? FALLBACK : select(hex, climate, x, z);
-        nodes.put(key, variant);
-        return variant;
-    }
-
-    static Climate climate(BiomeFamily family) {
-        if (family == null) return null;
-        return switch (family) {
-            case HOT_DESERT -> Climate.HOT;
-            case JUNGLE -> Climate.JUNGLE;
-            case COLD_DESERT, BOREAL_FOREST -> Climate.COLD;
-            case TEMPERATE_FOREST -> Climate.TEMPERATE;
-            default -> null;
-        };
-    }
-
-    private Variant select(Hex hex, Climate climate, double x, double z) {
-        int island = base.islandSize(hex);
-        Placement placement = island > 0 ? (island <= 16 ? SMALL_ISLAND : LARGE_ISLAND)
-            : border(hex.dominantBiomeFamily, hex.biomeFamilyWeights);
-        if (placement == CORE && (regionHash(x, z, SMALL_REGIONS, 0x5297DB4E15B3C421L) & 15) == 0) {
-            placement = SMALL;
-        }
-        int regions = placement == SMALL ? SMALL_REGIONS : REGIONS;
-        return catalog
-            .choose(climate, placement, regionHash(x, z, regions, 0xBA28A34E81A61165L ^ climate.selectionSalt()));
-    }
-
-    private static final BiomeFamily[] FAMILIES = BiomeFamily.values();
-
-    static Placement border(BiomeFamily dominant, float[] weights) {
-        if (weights == null) return CORE;
-        double hot = 0;
-        double cold = 0;
-        for (BiomeFamily family : FAMILIES) {
-            if (family == dominant) continue;
-            // Keep the existing HOT split. The cooler pools compare against the local RWG3 family.
-            boolean warmer = dominant == BiomeFamily.HOT_DESERT
-                ? family == BiomeFamily.SAVANNA || family == BiomeFamily.JUNGLE
-                : family.idealTemperature > dominant.idealTemperature;
-            if (warmer) hot = Math.max(hot, weights[family.ordinal()]);
-            else if (dominant == BiomeFamily.HOT_DESERT || family.idealTemperature < dominant.idealTemperature)
-                cold = Math.max(cold, weights[family.ordinal()]);
-        }
-        double minimum = Math.max(.25, weights[dominant.ordinal()] * .5);
-        if (hot > cold && hot >= minimum) return HOT_BORDER;
-        if (cold > hot && cold >= minimum) return COLD_BORDER;
-        return CORE;
-    }
-
-    private long regionHash(double x, double z, int cells, long salt) {
-        return PeriodicNoise
-            .hash(base.seed() ^ salt, (int) (x * cells / World.BLOCK_WIDTH), (int) (z * cells / World.BLOCK_WIDTH));
+            HeightField.periodicCoordinate(blockX),
+            HeightField.periodicCoordinate(blockZ),
+            placement.boundary(blockX, blockZ));
     }
 
     @Desugar
-    private record Blend(double x, double z, Variant nw, Variant ne, Variant sw, Variant se, double a, double b,
-        double c, double d) {
+    private record Blend(double x, double z, Boundary boundary) {
 
         Variant dominant() {
-            double wnw = weight(nw);
-            double wne = weight(ne);
-            double wsw = weight(sw);
-            double wse = weight(se);
-            Variant north = wnw >= wne ? nw : ne;
-            Variant south = wsw >= wse ? sw : se;
-            return Math.max(wnw, wne) >= Math.max(wsw, wse) ? north : south;
+            if (boundary.owner() != null) return boundary.owner();
+            Variant nearestLand = FALLBACK;
+            double bestWeight = 0;
+            for (Contribution contribution : boundary.contributors()) {
+                if (contribution.variant() != null && contribution.weight() > bestWeight) {
+                    nearestLand = contribution.variant();
+                    bestWeight = contribution.weight();
+                }
+            }
+            return nearestLand;
+        }
+
+        Variant surfaceVariant(double fraction) {
+            double remaining = fraction * totalWeight();
+            for (Contribution contribution : boundary.contributors()) {
+                if ((remaining -= contribution.weight()) < 0 && contribution.variant() != null)
+                    return contribution.variant();
+            }
+            return dominant();
         }
 
         double relief(PeriodicNoise noise) {
-            if (nw == ne && nw == sw && nw == se) return nw.terrain()
-                .relief(noise, x, z, 1);
-            double result = contribution(noise, nw);
-            if (ne != nw) result += contribution(noise, ne);
-            if (sw != nw && sw != ne) result += contribution(noise, sw);
-            if (se != nw && se != ne && se != sw) result += contribution(noise, se);
-            return result;
-        }
-
-        private double contribution(PeriodicNoise noise, Variant variant) {
-            double weight = weight(variant);
-            return variant == FALLBACK || weight == 0 ? 0
-                : weight * variant.terrain()
+            double total = totalWeight();
+            double relief = 0;
+            for (Contribution contribution : boundary.contributors()) {
+                Variant variant = contribution.variant();
+                if (variant == null) continue;
+                double weight = contribution.weight() / total;
+                relief += weight * variant.terrain()
                     .relief(noise, x, z, weight);
+            }
+            return relief;
         }
 
-        private double weight(Variant variant) {
-            return (nw == variant ? a : 0) + (ne == variant ? b : 0)
-                + (sw == variant ? c : 0)
-                + (se == variant ? d : 0);
+        private double totalWeight() {
+            double total = 0;
+            for (Contribution contribution : boundary.contributors()) total += contribution.weight();
+            return total;
         }
     }
 }

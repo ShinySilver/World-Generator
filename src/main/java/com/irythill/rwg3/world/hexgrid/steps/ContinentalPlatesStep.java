@@ -1,41 +1,31 @@
 package com.irythill.rwg3.world.hexgrid.steps;
 
+import java.util.ArrayDeque;
 import java.util.ArrayList;
-import java.util.Comparator;
-import java.util.HashSet;
+import java.util.Arrays;
 import java.util.List;
+import java.util.Queue;
 import java.util.Random;
 import java.util.Set;
 
 import com.irythill.rwg3.world.hexgrid.Hex;
 import com.irythill.rwg3.world.hexgrid.World;
+import com.irythill.rwg3.world.hexgrid.WorldGenerator.Plate;
 import com.irythill.rwg3.world.hexgrid.hex.AxialCoordinate;
 import com.irythill.rwg3.world.hexgrid.hex.Vec2;
 
-/** Classifies plates around a grid of continent seeds, then erodes their ocean-facing edges. */
+/** Seeds continents and publishes each subsequent classification for the preview. */
 public final class ContinentalPlatesStep implements IGenerationStep {
 
     public static final int GRID_SIZE = 5;
     public static final int BLOB_COUNT = GRID_SIZE * GRID_SIZE;
-    private static final double CONTINENT_RADIUS = 36.0;
-    private static final int INTERNAL_CHERRY_PICK = BLOB_COUNT;
-    private static final int EXTERNAL_CHERRY_PICK = BLOB_COUNT * 2;
+    private static final int MIN_INTERFACE_PLATES = 4;
     private static final long SEED_SALT = 0x434F4E54424C4F42L;
 
     @Override
     public void apply(long seed, World world) {
-        List<Vec2> seeds = placeSeeds(seed, world);
-        classifyByProximity(world, seeds);
-        boolean[] proximityOceanic = proximityOceanic(world);
-        cherryPickOceanic(world, proximityOceanic, INTERNAL_CHERRY_PICK, false);
-        cherryPickOceanic(world, proximityOceanic, EXTERNAL_CHERRY_PICK, true);
-        publish(world);
-    }
-
-    private static List<Vec2> placeSeeds(long seed, World world) {
         Random random = new Random(seed ^ SEED_SALT);
         boolean[] claimed = new boolean[world.plates.size() + 1];
-        List<Vec2> seeds = new ArrayList<>(BLOB_COUNT);
         double cellSize = world.grid.width / GRID_SIZE;
         for (int row = 0; row < GRID_SIZE; row++) {
             for (int column = 0; column < GRID_SIZE; column++) {
@@ -43,78 +33,163 @@ public final class ContinentalPlatesStep implements IGenerationStep {
                 Vec2 target = new Vec2(
                     (column + random.nextDouble()) * cellSize,
                     (row + random.nextDouble()) * cellSize);
-                int plate = nearestPlate(world, target, claimed);
-                claimed[plate] = true;
-                world.continentSeedPlateIds[blob] = plate;
-                seeds.add(target);
+                int id = nearestPlate(world, target, claimed);
+                claimed[id] = true;
+                world.continentSeedPlateIds[blob] = id;
+                Plate plate = world.plates.get(id - 1);
+                plate.continentSeed = blob;
+                plate.oceanic = false;
             }
         }
-        return seeds;
+        publish(world);
     }
 
-    private static void classifyByProximity(World world, List<Vec2> seeds) {
-        double radiusSquared = CONTINENT_RADIUS * CONTINENT_RADIUS;
+    /** Flood from all seed plates in breadth-first order to the nearest whole plate to 60%. */
+    public static void grow(long seed, World world) {
+        int plateCount = world.plates.size();
+        List<Set<Integer>> adjacency = MergePlatesStep.plateAdjacency(world, plateCount);
+        Queue<Integer> frontier = new ArrayDeque<>();
+        for (int id : world.continentSeedPlateIds) frontier.add(id);
+        int continental = frontier.size();
+        int target = (int) Math.round(plateCount * 0.60);
+        while (continental < target && !frontier.isEmpty()) {
+            int id = frontier.remove();
+            int continent = world.plates.get(id - 1).continentSeed;
+            for (int neighbor : adjacency.get(id)) {
+                Plate plate = world.plates.get(neighbor - 1);
+                if (!plate.oceanic) continue;
+                plate.oceanic = false;
+                plate.continentSeed = continent;
+                frontier.add(neighbor);
+                if (++continental == target) break;
+            }
+        }
+        publish(world);
+    }
+
+    /** Join continents across broad interfaces and reconsider all interfaces after each join. */
+    public static void mergeContinents(long seed, World world) {
+        List<Set<Integer>> adjacency = MergePlatesStep.plateAdjacency(world, world.plates.size());
+        for (int continent = 0; continent < BLOB_COUNT;) {
+            int neighbor = strongestNeighbor(world, adjacency, continent);
+            if (neighbor < 0) {
+                continent++;
+                continue;
+            }
+
+            List<Plate> trapped = trappedOceanicPlates(world, adjacency, continent, neighbor);
+            for (Plate plate : world.plates) {
+                if (!plate.oceanic && plate.continentSeed == neighbor) plate.continentSeed = continent;
+            }
+            for (Plate plate : trapped) {
+                plate.oceanic = false;
+                plate.continentSeed = continent;
+            }
+            continent = 0;
+        }
+        publish(world);
+    }
+
+    private static List<Plate> trappedOceanicPlates(World world, List<Set<Integer>> adjacency, int continent,
+        int merging) {
+        List<Plate> trapped = new ArrayList<>();
         for (int id = 1; id <= world.plates.size(); id++) {
-            Vec2 center = world.plates.get(id - 1).center;
-            int nearest = 0;
-            double best = Double.POSITIVE_INFINITY;
-            for (int blob = 0; blob < seeds.size(); blob++) {
-                double distance = toroidalDistanceSquared(world, center, seeds.get(blob));
-                if (distance < best) {
-                    best = distance;
-                    nearest = blob;
+            Plate plate = world.plates.get(id - 1);
+            if (!plate.oceanic) continue;
+
+            boolean touchesContinent = false;
+            boolean touchesMerging = false;
+            boolean enclosed = true;
+            for (int neighbor : adjacency.get(id)) {
+                Plate adjacent = world.plates.get(neighbor - 1);
+                if (adjacent.oceanic || (adjacent.continentSeed != continent && adjacent.continentSeed != merging)) {
+                    enclosed = false;
+                    break;
+                }
+                touchesContinent |= adjacent.continentSeed == continent;
+                touchesMerging |= adjacent.continentSeed == merging;
+            }
+            if (enclosed && touchesContinent && touchesMerging) trapped.add(plate);
+        }
+        return trapped;
+    }
+
+    private static int strongestNeighbor(World world, List<Set<Integer>> adjacency, int continent) {
+        int[] interfacePlates = new int[BLOB_COUNT];
+        for (int id = 1; id <= world.plates.size(); id++) {
+            Plate plate = world.plates.get(id - 1);
+            if (plate.oceanic || plate.continentSeed == continent) continue;
+            for (int neighbor : adjacency.get(id)) {
+                Plate adjacent = world.plates.get(neighbor - 1);
+                if (!adjacent.oceanic && adjacent.continentSeed == continent) {
+                    interfacePlates[plate.continentSeed]++;
+                    break;
                 }
             }
-            world.plates.get(id - 1).continentSeed = nearest;
-            world.plates.get(id - 1).oceanic = best > radiusSquared;
         }
-        for (int plate : world.continentSeedPlateIds) world.plates.get(plate - 1).oceanic = false;
-    }
 
-    /** Variant of the Rust cherry-pick: only plates already touching the ocean can be selected. */
-    private static boolean[] proximityOceanic(World world) {
-        boolean[] result = new boolean[world.plates.size() + 1];
-        for (int id = 1; id <= world.plates.size(); id++) result[id] = world.plates.get(id - 1).oceanic;
-        return result;
-    }
-
-    private static void cherryPickOceanic(World world, boolean[] proximityOceanic, int count, boolean reverse) {
-        int[] contact = oceanContact(world, proximityOceanic);
-        Set<Integer> protectedSeeds = new HashSet<>();
-        for (int plate : world.continentSeedPlateIds) protectedSeeds.add(plate);
-        List<Integer> candidates = new ArrayList<>();
-        for (int id = 1; id <= world.plates.size(); id++) {
-            if (!world.plates.get(id - 1).oceanic && contact[id] > 0 && !protectedSeeds.contains(id))
-                candidates.add(id);
-        }
-        Comparator<Integer> order = Comparator.comparingInt((Integer id) -> contact[id])
-            .thenComparingInt(id -> id);
-        candidates.sort(reverse ? order.reversed() : order);
-        for (int index = 0; index < Math.min(count, candidates.size()); index++)
-            world.plates.get(candidates.get(index) - 1).oceanic = true;
-    }
-
-    private static int[] oceanContact(World world, boolean[] proximityOceanic) {
-        int[] contact = new int[world.plates.size() + 1];
-        for (AxialCoordinate coordinate : world.grid.coordinates) {
-            int plate = world.grid.get(coordinate).plateId;
-            if (proximityOceanic[plate]) continue;
-            for (int direction = 0; direction < 6; direction++) {
-                int neighbor = world.grid.getWrapped(coordinate.neighbor(direction)).plateId;
-                if (neighbor != plate && proximityOceanic[neighbor]) contact[plate]++;
+        int strongest = -1;
+        int mostPlates = MIN_INTERFACE_PLATES - 1;
+        for (int candidate = 0; candidate < BLOB_COUNT; candidate++) {
+            if (interfacePlates[candidate] > mostPlates) {
+                strongest = candidate;
+                mostPlates = interfacePlates[candidate];
             }
         }
-        return contact;
+        return strongest;
     }
 
-    private static void publish(World world) {
-        for (int blob = 0; blob < BLOB_COUNT; blob++) world.continentPlateCounts[blob] = 0;
-        for (int id = 1; id <= world.plates.size(); id++) {
-            if (!world.plates.get(id - 1).oceanic) world.continentPlateCounts[world.plates.get(id - 1).continentSeed]++;
+    /** Open ocean between competing continents using the same classification for both sides. */
+    public static void separate(long seed, World world) {
+        int plateCount = world.plates.size();
+        List<Set<Integer>> adjacency = MergePlatesStep.plateAdjacency(world, plateCount);
+        boolean[] submerged = new boolean[plateCount + 1];
+        for (int id = 1; id <= plateCount; id++) {
+            Plate plate = world.plates.get(id - 1);
+            if (plate.oceanic) continue;
+            for (int neighbor : adjacency.get(id)) {
+                Plate adjacent = world.plates.get(neighbor - 1);
+                if (!adjacent.oceanic && adjacent.continentSeed != plate.continentSeed) {
+                    submerged[id] = true;
+                    break;
+                }
+            }
+        }
+        for (int id = 1; id <= plateCount; id++) if (submerged[id]) world.plates.get(id - 1).oceanic = true;
+        publish(world);
+    }
+
+    /** Submerge coastal continental plates with more than 85% of their boundary on land. */
+    public static void erodeCoasts(long seed, World world) {
+        int plateCount = world.plates.size();
+        int[] oceanEdges = new int[plateCount + 1];
+        int[] landEdges = new int[plateCount + 1];
+        for (AxialCoordinate coordinate : world.grid.coordinates) {
+            int id = world.grid.get(coordinate).plateId;
+            if (world.plates.get(id - 1).oceanic) continue;
+            for (int direction = 0; direction < 6; direction++) {
+                int neighbor = world.grid.getWrapped(coordinate.neighbor(direction)).plateId;
+                if (neighbor == id) continue;
+                if (world.plates.get(neighbor - 1).oceanic) oceanEdges[id]++;
+                else landEdges[id]++;
+            }
+        }
+        for (int id = 1; id <= plateCount; id++) {
+            if (oceanEdges[id] > 0 && 3 * landEdges[id] > 17 * oceanEdges[id]) world.plates.get(id - 1).oceanic = true;
+        }
+        publish(world);
+    }
+
+    static void publish(World world) {
+        Arrays.fill(world.continentPlateCounts, 0);
+        for (Plate plate : world.plates) {
+            if (!plate.oceanic) world.continentPlateCounts[plate.continentSeed]++;
         }
         for (AxialCoordinate coordinate : world.grid.coordinates) {
             Hex hex = world.grid.get(coordinate);
-            hex.oceanic = world.plates.get(hex.plateId - 1).oceanic;
+            Plate plate = world.plates.get(hex.plateId - 1);
+            hex.oceanic = plate.oceanic;
+            hex.continentSeed = plate.continentSeed;
         }
     }
 

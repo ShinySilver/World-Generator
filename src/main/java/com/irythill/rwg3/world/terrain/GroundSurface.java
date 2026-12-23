@@ -31,13 +31,19 @@ public final class GroundSurface {
     }
 
     public final int elevation;
+    public final int stoneTop;
     public final BiomeGenBase biome;
     public final BiomeCatalog.Variant variant;
     private final Material top;
     private final Material filler;
 
     GroundSurface(double height, Material top, Material filler, BiomeCatalog.Variant variant) {
+        this(height, top, filler, variant, 0);
+    }
+
+    GroundSurface(double height, Material top, Material filler, BiomeCatalog.Variant variant, int surfaceDepth) {
         elevation = (int) Math.floor(height);
+        stoneTop = elevation - Math.max(surfaceDepth, TerrainSurface.defaultSurfaceDepth(elevation));
         this.variant = variant;
         biome = variant == null ? FALLBACK_BIOME : variant.biome();
         this.top = top;
@@ -55,6 +61,6 @@ public final class GroundSurface {
         int depth = elevation - y;
         if (depth < 0) return y < TerrainSurface.SEA ? WATER : AIR;
         if (depth == 0) return top;
-        return y > TerrainSurface.stoneTop(elevation) ? filler : STONE;
+        return y > stoneTop ? filler : STONE;
     }
 }

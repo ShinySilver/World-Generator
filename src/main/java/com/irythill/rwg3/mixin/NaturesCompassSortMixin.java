@@ -1,7 +1,6 @@
 package com.irythill.rwg3.mixin;
 
 import java.util.List;
-import java.util.Locale;
 import java.util.Set;
 import java.util.stream.Collectors;
 
@@ -22,6 +21,7 @@ import com.chaosthedude.naturescompass.sorting.ISortingCategory;
 import com.chaosthedude.naturescompass.util.BiomeUtils;
 import com.irythill.rwg3.world.RwgCubicWorldType;
 import com.irythill.rwg3.world.biome.BiomeCatalog;
+import com.irythill.rwg3.world.hexgrid.ClimateProfile;
 
 @Pseudo
 @Mixin(targets = "com.chaosthedude.naturescompass.sorting.CategoryTags", remap = false)
@@ -40,24 +40,19 @@ public abstract class NaturesCompassSortMixin {
         public static List<BiomeGenBase> rwgBiomes(List<BiomeGenBase> biomes) {
             return biomes.stream()
                 .filter(
-                    biome -> !BiomeCatalog.climatesFor(biome)
+                    biome -> !BiomeCatalog.profilesFor(biome)
                         .isEmpty())
                 .collect(Collectors.toList());
         }
 
         public static String label(BiomeGenBase biome) {
-            Set<BiomeCatalog.Climate> climates = BiomeCatalog.climatesFor(biome);
-            if (climates.isEmpty()) return "";
-            String names = "";
-            for (BiomeCatalog.Climate climate : BiomeCatalog.Climate.DISPLAY_ORDER) {
-                if (!climates.contains(climate)) continue;
-                String name = I18n.format(
-                    "rwg3.compass.climate." + climate.name()
-                        .toLowerCase(Locale.ROOT));
-                names = names.isEmpty() ? name : I18n.format("rwg3.compass.climate.join", names, name);
-            }
+            Set<ClimateProfile> profiles = BiomeCatalog.profilesFor(biome);
+            if (profiles.isEmpty()) return "";
+            String names = profiles.stream()
+                .map(profile -> profile.label)
+                .collect(Collectors.joining(", "));
             return I18n
-                .format(climates.size() == 1 ? "rwg3.compass.climate.single" : "rwg3.compass.climate.multiple", names);
+                .format(profiles.size() == 1 ? "rwg3.compass.climate.single" : "rwg3.compass.climate.multiple", names);
         }
 
         @Override
