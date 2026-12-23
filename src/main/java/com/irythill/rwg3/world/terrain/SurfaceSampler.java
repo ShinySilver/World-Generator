@@ -51,6 +51,7 @@ public final class SurfaceSampler {
     private static final Material ORANGE_CLAY = new Material(Blocks.stained_hardened_clay, 1);
     private static final Material RED_CLAY = new Material(Blocks.stained_hardened_clay, 14);
     private static final Material GRASS = new Material(Blocks.grass, 0);
+    private static final Material SNOW = new Material(Blocks.snow, 0);
     private static final Material DIRT = new Material(Blocks.dirt, 0);
     private static final Material GRAVEL = new Material(Blocks.gravel, 0);
     private static final Material LAKE_CLAY = new Material(Blocks.clay, 0);
@@ -255,6 +256,15 @@ public final class SurfaceSampler {
             case ROCKY:
             case BOP_ROCKY:
                 if (slope >= .8) top = filler = STONE;
+                break;
+            case TAIGA_MOUNTAINS:
+                double grassSlope = 1.35 + Math.max(0, Math.min(30, 150 - height)) * .01;
+                if (slope >= 2.7) top = filler = STONE;
+                else if (height >= 180 || height >= 150 && height >= 160 + 20 * noise.gradient(noiseX, noiseZ, 48)) {
+                    top = filler = SNOW;
+                    surfaceDepth = height >= 180 && slope < 1.35 ? 3 : 2;
+                } else if (slope >= grassSlope || height >= 165 || height >= 150 && slope >= .85) top = filler = STONE;
+                else top = GRASS;
                 break;
             case TAIGA_LAKES:
                 if (height < SEA + 4) {

@@ -228,7 +228,7 @@ public final class ForestRecipes {
         double density = noise.gradient(x, z, 100) * (plains ? 6 : 12) + (plains ? 0.8 : 4);
         placement.surface(
             attempts(plains ? density * 4 : density),
-            plains ? Integer.MAX_VALUE : 120,
+            plains ? Integer.MAX_VALUE : 180,
             (region, rng, bx, y, bz) -> {
                 if (plains) {
                     if (y < TerrainSurface.SEA) return false;
@@ -238,16 +238,11 @@ public final class ForestRecipes {
                         : new SmallPineFeature(4 + rng.nextInt(6), 5 + rng.nextInt(10));
                     return plantTaigaPine(pine, placement, region, noise, rng, bx, y, bz);
                 }
-                if (y < 90) {
-                    if (rng.nextInt(10) != 0)
-                        return TieredConifers.pine(region, rng, bx, y, bz, rng.nextInt(4) == 0 ? 1 : 0);
-                    if (rng.nextInt(3) == 0) return TieredConifers.spruce(region, rng, bx, y, bz, 1 + rng.nextInt(2));
-                    return new SmallPineFeature(3 + rng.nextInt(6), 6 + rng.nextInt(8), 0)
-                        .generate(region, rng, bx, y, bz);
-                }
-                if (rng.nextInt(4) == 0) return TieredConifers.spruce(region, rng, bx, y, bz, rng.nextInt(2));
-                return new SmallPineFeature(1 + rng.nextInt(3), 3 + rng.nextInt(5), rng.nextInt(2))
-                    .generate(region, rng, bx, y, bz);
+                int ground = y - 1;
+                if (ground > 90 && rng.nextInt(90) < ground - 90) return false;
+                SmallPineFeature pine = ground < 90 ? new SmallPineFeature(3 + rng.nextInt(6), 6 + rng.nextInt(8), 1)
+                    : new SmallPineFeature(1 + rng.nextInt(3), 3 + rng.nextInt(5), 1);
+                return plantTaigaPine(pine, placement, region, noise, rng, bx, y, bz);
             });
         if (plains ? density > 0 && random.nextInt(6) == 0 : random.nextInt(4) == 0)
             log(placement, 1, plains ? Integer.MAX_VALUE : 100);
@@ -256,7 +251,10 @@ public final class ForestRecipes {
                 if (y <= TerrainSurface.SEA + 2) return false;
                 return new ShrubFeature(1 + rng.nextInt(3), 1, 1).generate(region, rng, bx, y, bz);
             });
-        } else shrubs(placement, 4, 110, false, 2, 2);
+        } else placement.surface(
+            4,
+            110,
+            (region, rng, x1, y, z1) -> new ShrubFeature(1 + rng.nextInt(4), 1, 1).generate(region, rng, x1, y, z1));
     }
 
     private static boolean plantTaigaPine(SmallPineFeature pine, Placement placement, DetachedGenerationRegion region,
