@@ -18,6 +18,7 @@ import com.irythill.rwg3.world.decorations.features.StructuralFeature;
 import com.irythill.rwg3.world.decorations.features.TieredConifers;
 import com.irythill.rwg3.world.decorations.recipes.DecorationRecipe.DecorationPass;
 import com.irythill.rwg3.world.decorations.recipes.DecorationRecipe.Placement;
+import com.irythill.rwg3.world.terrain.TerrainSurface;
 
 public final class ForestRecipes {
 
@@ -53,6 +54,20 @@ public final class ForestRecipes {
                 context.placement()),
             20,
             pumpkinRange);
+    }
+
+    public static DecorationPass lakesideGroundCover() {
+        return new DecorationPass(0x3D0C4968F5A26B17L, 0, 0, context -> {
+            context.placement()
+                .surface(24, 110, (region, rng, x, y, z) -> {
+                    if (y < TerrainSurface.SEA || region.getBlock(x, y, z) != Blocks.air) return false;
+                    Block ground = region.getBlock(x, y - 1, z);
+                    if (ground != Blocks.grass && ground != Blocks.dirt) return false;
+                    boolean fern = y <= TerrainSurface.SEA + 4 || rng.nextInt(3) == 0;
+                    region.setBlock(x, y, z, Blocks.tallgrass, fern ? 2 : 1);
+                    return true;
+                });
+        });
     }
 
     public static DecorationRecipe denseTaiga() {
@@ -198,18 +213,36 @@ public final class ForestRecipes {
 
     private static void pineAndSpruce(PeriodicNoise noise, boolean plains, int x, int z, Random random,
         Placement placement) {
-        rocks(placement, MOSSY_ROCK, plains ? 3 : 6, 95, plains ? 7 : 15);
+        if (plains) {
+            placement.surface(
+                3,
+                95,
+                (region, rng, bx, y, bz) -> y > TerrainSurface.SEA + 5 && rng.nextInt(7) == 0
+                    && MOSSY_ROCK.generate(region, rng, bx, y, bz));
+        } else rocks(placement, MOSSY_ROCK, 6, 95, 15);
         double density = noise.gradient(x, z, 100) * (plains ? 6 : 12) + (plains ? 0.8 : 4);
         placement.surface(
             attempts(plains ? density * 4 : density),
             plains ? Integer.MAX_VALUE : 120,
             (region, rng, bx, y, bz) -> {
                 if (plains) {
-                    if (rng.nextInt(4) == 0) return TieredConifers.spruce(region, rng, bx, y, bz, 1 + rng.nextInt(2));
-                    SmallPineFeature pine = rng.nextInt(6) == 0
-                        ? new SmallPineFeature(1 + rng.nextInt(3), 4 + rng.nextInt(4))
+                    if (y < TerrainSurface.SEA) return false;
+                    SmallPineFeature pine;
+                    if (rng.nextInt(4) == 0) pine = new SmallPineFeature(1, 5 + rng.nextInt(4));
+                    else pine = rng.nextInt(6) == 0 ? new SmallPineFeature(1 + rng.nextInt(3), 4 + rng.nextInt(4))
                         : new SmallPineFeature(4 + rng.nextInt(6), 5 + rng.nextInt(10));
-                    return pine.generate(region, rng, bx, y, bz);
+                    if (!pine.generate(region, rng, bx, y, bz)) return false;
+                    for (int dx = -3; dx <= 3; dx++) {
+                        for (int dz = -3; dz <= 3; dz++) {
+                            int distance = dx * dx + dz * dz;
+                            if (distance > 9 || distance > 5 + 6 * noise.gradient(bx + dx, bz + dz, 5)) continue;
+                            int ground = placement.elevationAt(bx + dx, bz + dz);
+                            if (ground >= TerrainSurface.SEA
+                                && region.getBlock(bx + dx, ground, bz + dz) == Blocks.grass)
+                                region.setBlock(bx + dx, ground, bz + dz, Blocks.dirt, 2);
+                        }
+                    }
+                    return true;
                 }
                 if (y < 90) {
                     if (rng.nextInt(10) != 0)
@@ -224,7 +257,12 @@ public final class ForestRecipes {
             });
         if (plains ? density > 0 && random.nextInt(6) == 0 : random.nextInt(4) == 0)
             log(placement, 1, plains ? Integer.MAX_VALUE : 100);
-        shrubs(placement, plains ? 2 : 4, plains ? Integer.MAX_VALUE : 110, plains, 2, 2);
+        if (plains) {
+            placement.surface(2, Integer.MAX_VALUE, (region, rng, bx, y, bz) -> {
+                if (y <= TerrainSurface.SEA + 2) return false;
+                return new ShrubFeature(1 + rng.nextInt(3), 1, 1).generate(region, rng, bx, y, bz);
+            });
+        } else shrubs(placement, 4, 110, false, 2, 2);
     }
 
     private static void tallPineGroves(PeriodicNoise noise, boolean light, boolean plains, int x, int z, Random random,

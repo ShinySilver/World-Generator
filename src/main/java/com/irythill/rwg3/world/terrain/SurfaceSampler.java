@@ -52,6 +52,8 @@ public final class SurfaceSampler {
     private static final Material RED_CLAY = new Material(Blocks.stained_hardened_clay, 14);
     private static final Material GRASS = new Material(Blocks.grass, 0);
     private static final Material DIRT = new Material(Blocks.dirt, 0);
+    private static final Material GRAVEL = new Material(Blocks.gravel, 0);
+    private static final Material LAKE_CLAY = new Material(Blocks.clay, 0);
     private static final Material PODZOL = new Material(Blocks.dirt, 2);
     private static final Material STONE = new Material(Blocks.stone, 0);
 
@@ -254,6 +256,24 @@ public final class SurfaceSampler {
             case BOP_ROCKY:
                 if (slope >= .8) top = filler = STONE;
                 break;
+            case TAIGA_LAKES:
+                if (height < SEA + 4) {
+                    int distanceToWater = height < SEA - 1 ? 0 : lakeShoreDistance(x, z);
+                    if (distanceToWater <= 3) {
+                        double sediment = noise.gradient(noiseX, noiseZ, 17) + .25 * noise.gradient(noiseX, noiseZ, 5);
+                        int shoreWidth = 2 + (int) Math.round(2 * noise.gradient(noiseX, noiseZ, 32));
+                        if (slope >= .85) top = filler = STONE;
+                        else if (height < SEA - 5) top = filler = sediment > .25 ? LAKE_CLAY : GRAVEL;
+                        else if (height < SEA || distanceToWater <= Math.max(1, shoreWidth)) {
+                            if (slope > .5 && sediment < -.15) top = filler = STONE;
+                            else top = filler = sediment > slope - .25 ? SAND : GRAVEL;
+                        } else top = GRASS;
+                        break;
+                    }
+                }
+                if (slope >= .85) top = filler = STONE;
+                else top = GRASS;
+                break;
             case TUNDRA:
             case FOREST_FLOOR:
                 if (slope >= .85) top = filler = STONE;
@@ -285,6 +305,13 @@ public final class SurfaceSampler {
     private static boolean isDuneOasis(Variant variant) {
         return variant != null && (variant.surface() == BiomeCatalog.Surface.DUNE_OASIS
             || variant.surface() == BiomeCatalog.Surface.RED_DUNE_OASIS);
+    }
+
+    private int lakeShoreDistance(int x, int z) {
+        for (int d = 1; d <= 3; d++) {
+            if (wetColumn(x - d, z) || wetColumn(x + d, z) || wetColumn(x, z - d) || wetColumn(x, z + d)) return d;
+        }
+        return 4;
     }
 
     private boolean nearShore(int x, int z) {

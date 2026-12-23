@@ -154,6 +154,7 @@ public final class BiomeCatalog {
         BOP,
         BOP_MIX,
         BOP_ROCKY,
+        TAIGA_LAKES,
         TUNDRA,
         FOREST_FLOOR;
 
@@ -226,6 +227,7 @@ public final class BiomeCatalog {
                 || surface == GRASS_CANYON
                 || surface == ROCKY
                 || surface == BOP_ROCKY
+                || surface == TAIGA_LAKES
                 || surface == TUNDRA
                 || surface == FOREST_FLOOR;
         }
@@ -779,11 +781,13 @@ public final class BiomeCatalog {
                         .structures(ForestRecipes.pineAndSpruce(ForestRecipes.ConiferLayout.HEIGHT_LIMITED, 100)))
                 .atWithDecorationSalt(23, CORE, COLD, TEMPERATE)
                 .build(support),
-            BiomeCatalogEntry.builder(152, "Cold Forest 2", VanillaBiome.TAIGA)
+            BiomeCatalogEntry.builder(152, "Taiga Lakes", VanillaBiome.TAIGA)
                 .family(BiomeFamily.TAIGA)
-                .terrain(Preset.FLAT_LAKES, TUNDRA)
+                .terrainCategory(TerrainRegionKind.PLAIN)
+                .terrain(Preset.FLAT_LAKES, TAIGA_LAKES)
                 .decorate(
-                    builder -> builder.structures(ForestRecipes.pineAndSpruce(ForestRecipes.ConiferLayout.OPEN, 128)))
+                    builder -> builder.structures(ForestRecipes.pineAndSpruce(ForestRecipes.ConiferLayout.OPEN, 128))
+                        .surfaceDetail(ForestRecipes.lakesideGroundCover()))
                 .atWithDecorationSalt(24, CORE, COLD, TEMPERATE)
                 .build(support),
             BiomeCatalogEntry.builder(153, "Dense Taiga", VanillaBiome.TAIGA)
