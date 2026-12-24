@@ -157,7 +157,8 @@ public final class BiomeCatalog {
         TAIGA_LAKES,
         TAIGA_MOUNTAINS,
         TUNDRA,
-        FOREST_FLOOR;
+        FOREST_FLOOR,
+        HIGHLAND_TAIGA;
 
         int sandMetadata() {
             return switch (this) {
@@ -230,6 +231,7 @@ public final class BiomeCatalog {
                 || surface == BOP_ROCKY
                 || surface == TAIGA_LAKES
                 || surface == TAIGA_MOUNTAINS
+                || surface == HIGHLAND_TAIGA
                 || surface == TUNDRA
                 || surface == FOREST_FLOOR;
         }
@@ -802,11 +804,13 @@ public final class BiomeCatalog {
                         .surfaceDetail(ForestRecipes.taigaGroundCover()))
                 .atWithDecorationSalt(25, CORE, COLD, TEMPERATE)
                 .build(support),
-            BiomeCatalogEntry.builder(154, "Cold Forest 4", VanillaBiome.TAIGA)
+            BiomeCatalogEntry.builder(154, "Highland Taiga", VanillaBiome.TAIGA)
                 .family(BiomeFamily.TAIGA)
-                .terrain(hilly, FOREST_FLOOR)
+                .terrainCategory(TerrainRegionKind.MOUNTAIN)
+                .terrain(hilly, HIGHLAND_TAIGA)
                 .decorate(
-                    builder -> builder.structures(ForestRecipes.tallPineGroves(ForestRecipes.RedwoodDensity.DENSE)))
+                    builder -> builder.structures(ForestRecipes.tallPineGroves(ForestRecipes.RedwoodDensity.DENSE))
+                        .surfaceDetail(ForestRecipes.lakesideGroundCover(true)))
                 .atWithDecorationSalt(26, CORE, COLD, TEMPERATE)
                 .build(support),
             BiomeCatalogEntry.builder(155, "Taiga Hills", VanillaBiome.TAIGA)

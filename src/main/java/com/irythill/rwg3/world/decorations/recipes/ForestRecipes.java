@@ -159,8 +159,7 @@ public final class ForestRecipes {
         return withPumpkins(
             context -> tallPineGroves(
                 context.noise(),
-                density == RedwoodDensity.LIGHT,
-                density == RedwoodDensity.LOW_DENSITY,
+                density,
                 context.x(),
                 context.z(),
                 context.random(),
@@ -272,8 +271,11 @@ public final class ForestRecipes {
         return true;
     }
 
-    private static void tallPineGroves(PeriodicNoise noise, boolean light, boolean plains, int x, int z, Random random,
+    private static void tallPineGroves(PeriodicNoise noise, RedwoodDensity layout, int x, int z, Random random,
         Placement placement) {
+        boolean light = layout == RedwoodDensity.LIGHT;
+        boolean plains = layout == RedwoodDensity.LOW_DENSITY;
+        boolean highland = layout == RedwoodDensity.DENSE;
         double density = noise.gradient(x, z, 80) * (light ? 40 : 60) + (plains ? -15 : 10);
         placement.surface(attempts(density), 110, (region, rng, bx, y, bz) -> {
             if (rng.nextInt(light ? 10 : 6) != 0) return false;
@@ -281,12 +283,13 @@ public final class ForestRecipes {
             int base = plains ? 11 + rng.nextInt(11) : (int) (14 - heightPenalty) + rng.nextInt(light ? 8 : 6);
             int crown = plains ? 15 + rng.nextInt(15) : (int) (15 - heightPenalty) + rng.nextInt(light ? 12 : 10);
             SmallPineFeature pine = SmallPineFeature.large(base, crown, light ? 0 : 1);
-            if (plains) return plantTaigaPine(pine, placement, region, noise, rng, bx, y, bz);
+            if (!light) return plantTaigaPine(pine, placement, region, noise, rng, bx, y, bz);
             return pine.generate(region, rng, bx, y, bz);
         });
         if (density > 5) placement.surface(light ? 6 : 3, 120, (region, rng, bx, y, bz) -> {
-            if (plains) {
-                SmallPineFeature pine = new SmallPineFeature(2 + rng.nextInt(5), 5 + rng.nextInt(7));
+            if (!light) {
+                SmallPineFeature pine = plains ? new SmallPineFeature(2 + rng.nextInt(5), 5 + rng.nextInt(7))
+                    : new SmallPineFeature(4 + rng.nextInt(7), 6 + rng.nextInt(9));
                 return plantTaigaPine(pine, placement, region, noise, rng, bx, y, bz);
             }
             StructuralFeature feature = rng.nextInt(4) == 0
@@ -294,8 +297,9 @@ public final class ForestRecipes {
                 : ordinaryBroadleaf(rng);
             return feature.generate(region, rng, bx, y, bz);
         });
-        if (random.nextInt(4) == 0) log(placement, 1, 100);
-        if (plains) {
+        if (random.nextInt(highland ? 8 : 4) == 0) log(placement, 1, 100);
+        if (highland) rocks(placement, MOSSY_ROCK, 2, 95, 8);
+        if (!light) {
             placement.surface(
                 3,
                 110,
