@@ -43,7 +43,7 @@ public final class GroundSurface {
 
     GroundSurface(double height, Material top, Material filler, BiomeCatalog.Variant variant, int surfaceDepth) {
         elevation = (int) Math.floor(height);
-        stoneTop = elevation - Math.max(surfaceDepth, TerrainSurface.defaultSurfaceDepth(elevation));
+        stoneTop = elevation - (surfaceDepth > 0 ? surfaceDepth : TerrainSurface.defaultSurfaceDepth(elevation));
         this.variant = variant;
         biome = variant == null ? FALLBACK_BIOME : variant.biome();
         this.top = top;

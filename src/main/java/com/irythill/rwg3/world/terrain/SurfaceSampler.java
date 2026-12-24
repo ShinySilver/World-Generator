@@ -19,6 +19,7 @@ import com.google.common.cache.Cache;
 import com.google.common.cache.CacheBuilder;
 import com.irythill.rwg3.utils.PeriodicNoise;
 import com.irythill.rwg3.world.biome.BiomeCatalog;
+import com.irythill.rwg3.world.biome.BiomeCatalog.Surface;
 import com.irythill.rwg3.world.biome.BiomeCatalog.Variant;
 import com.irythill.rwg3.world.biome.BiomeDemoLayout;
 import com.irythill.rwg3.world.biome.BiomeDemoLayout.Mode;
@@ -51,7 +52,10 @@ public final class SurfaceSampler {
     private static final Material ORANGE_CLAY = new Material(Blocks.stained_hardened_clay, 1);
     private static final Material RED_CLAY = new Material(Blocks.stained_hardened_clay, 14);
     private static final Material GRASS = new Material(Blocks.grass, 0);
+    private static final Material SNOW = new Material(Blocks.snow, 0);
     private static final Material DIRT = new Material(Blocks.dirt, 0);
+    private static final Material GRAVEL = new Material(Blocks.gravel, 0);
+    private static final Material LAKE_CLAY = new Material(Blocks.clay, 0);
     private static final Material PODZOL = new Material(Blocks.dirt, 2);
     private static final Material STONE = new Material(Blocks.stone, 0);
 
@@ -131,7 +135,8 @@ public final class SurfaceSampler {
             return variant == null ? BiomeGenBase.plains : variant.biome();
         }
         if (base.sample(x, z) < SEA) return BiomeGenBase.plains;
-        return blend(x, z).dominant().biome();
+        return blend(x, z).dominant()
+            .biome();
     }
 
     public GroundSurface sample(int x, int z) {
@@ -188,6 +193,8 @@ public final class SurfaceSampler {
             }
         }
 
+        if (variant.surface() == Surface.HIGHLAND_TAIGA && surfaceVariant.surface() == Surface.FOREST_FLOOR)
+            surfaceVariant = variant;
         int surfaceDepth = 0;
         Material top = surfaceVariant.top();
         Material filler = surfaceVariant.filler();
@@ -254,6 +261,39 @@ public final class SurfaceSampler {
             case BOP_ROCKY:
                 if (slope >= .8) top = filler = STONE;
                 break;
+            case TAIGA_MOUNTAINS:
+            case HIGHLAND_TAIGA:
+            case TAIGA_LAKES:
+                boolean mountains = surfaceVariant.surface() == Surface.TAIGA_MOUNTAINS;
+                boolean highland = surfaceVariant.surface() == Surface.HIGHLAND_TAIGA;
+                if (!mountains && height < SEA + 4) {
+                    int distanceToWater = height < SEA - 1 ? 0 : lakeShoreDistance(x, z);
+                    if (distanceToWater <= 3) {
+                        double sediment = noise.gradient(noiseX, noiseZ, 17) + .25 * noise.gradient(noiseX, noiseZ, 5);
+                        int shoreWidth = 2 + (int) Math.round(2 * noise.gradient(noiseX, noiseZ, 32));
+                        if (slope >= .85) top = filler = STONE;
+                        else if (height < SEA - 5) top = filler = sediment > .25 ? LAKE_CLAY : GRAVEL;
+                        else if (height < SEA || distanceToWater <= Math.max(1, shoreWidth)) {
+                            if (slope > .5 && sediment < -.15) top = filler = STONE;
+                            else top = filler = sediment > slope - .25 ? SAND : GRAVEL;
+                        } else top = GRASS;
+                        break;
+                    }
+                }
+                if (mountains || highland) {
+                    double grassSlope = highland ? 1.85 : 1.35 + Math.max(0, Math.min(30, 150 - height)) * .01;
+                    if (slope >= 2.7) {
+                        top = filler = STONE;
+                    } else
+                        if (height >= 180 || height >= 150 && height >= 160 + 20 * noise.gradient(noiseX, noiseZ, 48)) {
+                            top = filler = SNOW;
+                            surfaceDepth = height >= 180 && slope < 1.35 ? 3 : 2;
+                        } else if (slope >= grassSlope || height >= 165 || height >= 150 && slope >= .85) {
+                            top = filler = STONE;
+                        } else top = GRASS;
+                } else if (slope >= .85) top = filler = STONE;
+                else top = GRASS;
+                break;
             case TUNDRA:
             case FOREST_FLOOR:
                 if (slope >= .85) top = filler = STONE;
@@ -285,6 +325,13 @@ public final class SurfaceSampler {
     private static boolean isDuneOasis(Variant variant) {
         return variant != null && (variant.surface() == BiomeCatalog.Surface.DUNE_OASIS
             || variant.surface() == BiomeCatalog.Surface.RED_DUNE_OASIS);
+    }
+
+    private int lakeShoreDistance(int x, int z) {
+        for (int d = 1; d <= 3; d++) {
+            if (wetColumn(x - d, z) || wetColumn(x + d, z) || wetColumn(x, z - d) || wetColumn(x, z + d)) return d;
+        }
+        return 4;
     }
 
     private boolean nearShore(int x, int z) {
